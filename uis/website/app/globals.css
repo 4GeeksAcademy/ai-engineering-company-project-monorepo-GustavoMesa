@@ -57,6 +57,7 @@ a { color: inherit; text-decoration: none; }
 .year-stamp strong { color: var(--orange); font-family: var(--font-playfair-display), serif; font-size: 42px; font-weight: 500; letter-spacing: -.04em; }
 
 .experience-section { padding: 94px 7.2% 112px; background: #dfddd2; }
+.experience-loading { min-height: 510px; background: #dfddd2; }
 .experience-heading { display: flex; justify-content: space-between; align-items: start; }
 .experience-heading h2 { margin: 0; width: 66%; font-size: clamp(35px, 4.4vw, 61px); }
 .experience-heading h2 em { color: #8c8a7d; font-weight: 500; }
@@ -97,6 +98,7 @@ a { color: inherit; text-decoration: none; }
   .intro-copy h2 { font-size: 40px; }
   .year-stamp { margin-top: 0; }
   .experience-section { padding: 72px 7%; }
+  .experience-loading { min-height: 760px; }
   .experience-heading { display: block; }
   .experience-heading h2 { width: 100%; margin-top: 30px; font-size: 42px; }
   .highlight-grid { grid-template-columns: 1fr; margin-top: 38px; }

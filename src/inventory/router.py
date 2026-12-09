@@ -212,8 +212,20 @@ def get_movements(product_id: str, location_id: str):
     if cached_result is not None:
         return cached_result
     
-    # Si no está en caché, consultar base de datos
-    result = service.get_historial(product_id, location_id)
+    # Si no está en caché, consultar y conservar solo los campos públicos
+    raw_result = service.get_historial(product_id, location_id)
+    public_fields = (
+        "id",
+        "product_id",
+        "location_id",
+        "movement_type",
+        "quantity",
+        "created_at",
+    )
+    result = [
+        {field: movement[field] for field in public_fields}
+        for movement in raw_result
+    ]
     cache.set(cache_key, result, ttl_seconds=120)  # 2 minutos TTL
     
     return result
