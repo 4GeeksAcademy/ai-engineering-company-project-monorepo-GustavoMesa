@@ -28,7 +28,8 @@
         "occurred_at": {
           "type": "string",
           "format": "date-time",
-          "description": "UTC timestamp when the business event occurred."
+          "pattern": "(Z|\\+00:00)$",
+          "description": "UTC RFC 3339 timestamp when the business event occurred; use Z or +00:00."
         },
         "producer": {
           "const": "inventory-api"
