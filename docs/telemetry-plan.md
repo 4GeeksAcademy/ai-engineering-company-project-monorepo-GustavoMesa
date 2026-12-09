@@ -71,6 +71,51 @@ No se debe inferir el evento de negocio únicamente de un log HTTP: un `POST` pu
 ## Estado y pendientes
 
 - Fase 2 está definida en el contrato v1; todavía no está instrumentada ni publicada por la API.
-- Fase 3 elegirá stream o batch según latencia requerida y consumidores, y documentará retención y métricas de evaluación.
 - Las métricas de ventas por local/moneda y las alertas por local abierto sin ventas requieren eventos POS y horario de apertura; no se pueden derivar del inventario disponible en este repo.
 - La captura compartida resume el ejercicio, pero no contiene una rúbrica legible completa. Los nombres de métricas obligatorias deben contrastarse con el enunciado íntegro antes de cerrar las fases siguientes.
+
+## Estrategia de entrega — stream y batch
+
+La propuesta usa ambos patrones porque responden a necesidades distintas. Es una arquitectura objetivo: el repositorio todavía no tiene broker, outbox ni pipeline de telemetría implementados.
+
+### Stream para operación
+
+Después de confirmar la transacción del movimiento, un publicador futuro enviaría `inventory.movement_recorded` a un stream. Un consumidor actualizaría una proyección de stock por producto/local y evaluaría alertas de mínimo. Esto reduce la demora entre una operación y la visibilidad para supervisores.
+
+Para no perder el evento si la base de datos confirma la escritura pero falla la publicación, se recomienda un **transactional outbox**: guardar el movimiento y el registro pendiente de publicación dentro de la misma transacción; un worker publica y reintenta. La entrega puede ser al menos una vez, por lo que el consumidor debe deduplicar usando el `event_id` estable. No se debe afirmar “exactly once” extremo a extremo.
+
+### Batch para análisis
+
+Un proceso programado puede agregar movimientos por día, producto, categoría y local para tendencias de consumo y reportes periódicos. Las cantidades deben agruparse por `product_id` y `unit`: no se suman, por ejemplo, kilogramos con litros o unidades.
+
+El informe ejecutivo de ventas los lunes a las 7:00 es una necesidad del contexto empresarial, pero requiere eventos de ventas del POS, zonas horarias de los locales y reglas de conversión COP/USD. El flujo de inventario actual no aporta esos datos; esa métrica queda fuera del alcance implementado.
+
+### Trade-off explícito
+
+| Patrón | Beneficio | Coste / límite |
+|---|---|---|
+| Stream | Baja latencia para proyecciones y alertas operativas | Más componentes, reintentos, monitoreo, orden parcial y deduplicación; requiere tratar eventos tardíos |
+| Batch | Simplicidad para agregados, auditoría y reportes históricos | Los datos solo se actualizan en cada ejecución; no sirve por sí solo para alertas inmediatas |
+
+Se elige stream para cambios de stock que requieren visibilidad operativa y batch para análisis histórico. La frecuencia y el objetivo de latencia exactos se fijarán con la rúbrica completa y los consumidores reales, no se inventan en esta propuesta.
+
+### Métricas propuestas
+
+| Métrica | Tipo | Cálculo / uso | Fuente o límite |
+|---|---|---|---|
+| Movimientos registrados por tipo/local | Negocio | Conteo de `ENTRADA`, `SALIDA` y `MERMA` por ventana y local | `inventory.movement_recorded`; agrupar por periodo y `location_id` |
+| Variación neta de cantidad por producto/local | Negocio | Entradas positivas; salidas y mermas negativas | Evento más catálogo de productos; agrupar por unidad de medida |
+| Stock bajo mínimo | Negocio/operativa | Stock proyectado comparado con `stock_minimo` | Requiere mantener proyección desde eventos y sincronizar el catálogo; un evento aislado no basta |
+| Tasa de rechazo de movimientos | Técnica/operativa | Rechazos por stock insuficiente / intentos de `POST` | Métrica de API separada; los intentos rechazados no son eventos de negocio |
+| Fallos de validación/publicación | Técnica | Conteo por causa, sin incluir texto libre ni datos personales | API, outbox y productor; identificar fallos sin registrar `notes` o `reference` |
+| Latencia de procesamiento del evento | Técnica | `consumed_at - occurred_at`, seguir p50/p95 y retraso máximo | Productor/consumidor; medir timestamps UTC y vigilar eventos tardíos |
+| Duplicados y reintentos | Técnica | Eventos repetidos por `event_id` y cantidad de reintentos | Consumidor/outbox; una entrega repetida no debe duplicar el efecto de negocio |
+
+La retención de eventos y logs no se fija sin una política aprobada por el negocio y requisitos legales. Debe definirse por separado para eventos operativos y logs técnicos, con acceso mínimo y borrado verificable.
+
+## Aprendizajes clave
+
+- Un evento de negocio cuenta algo que ocurrió en el dominio; un log técnico describe cómo se comportó el software.
+- El movimiento persistido es la fuente de verdad; el stock es una proyección derivada y se puede reconstruir desde el historial.
+- Stream y batch no son excluyentes: se eligen según frescura requerida, coste operativo y uso posterior.
+- El esquema estricto reduce filtraciones y cambios accidentales; versionar el evento permite evolucionar consumidores de forma controlada.
