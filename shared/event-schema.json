@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Brasaland inventory movement telemetry event",
+  "description": "Contract for a successfully persisted inventory movement. This schema describes the event; it does not instrument or publish it.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_name",
+    "event_version",
+    "occurred_at",
+    "producer",
+    "properties"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Stable unique identifier for this event, retained across delivery retries."
+    },
+    "event_name": {
+      "const": "inventory.movement_recorded"
+    },
+    "event_version": {
+      "const": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC timestamp copied from the persisted movement's created_at."
+    },
+    "producer": {
+      "const": "inventory-api"
+    },
+    "properties": {
+      "type": "object",
+      "required": [
+        "movement_id",
+        "product_id",
+        "location_id",
+        "movement_type",
+        "quantity"
+      ],
+      "properties": {
+        "movement_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Identifier of the immutable inventory movement."
+        },
+        "product_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "location_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "movement_type": {
+          "type": "string",
+          "enum": [
+            "ENTRADA",
+            "SALIDA",
+            "MERMA"
+          ]
+        },
+        "quantity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

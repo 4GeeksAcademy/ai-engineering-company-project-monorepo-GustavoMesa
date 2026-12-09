@@ -34,6 +34,31 @@ El catálogo parte de `specs/inventory-manager/spec.md`. Las entidades describen
 
 El hecho de negocio candidato es `inventory.movement_recorded`: significa que un movimiento válido fue persistido. Una petición fallida no produce este evento. La política de dominio prohíbe corregir o borrar movimientos ya registrados; una corrección se representa mediante otro movimiento compensatorio.
 
+## Contrato del evento — versión 1
+
+El contrato está en [`shared/event-schema.json`](../shared/event-schema.json) y usa JSON Schema Draft 2020-12. El sobre exige un `event_id` estable para deduplicar reintentos, nombre y versión explícitos, timestamp de ocurrencia y productor. `properties` contiene solo los identificadores del movimiento, producto y local, el tipo de movimiento y la cantidad positiva.
+
+`occurred_at` representa `InventoryMovement.created_at`, es decir, cuándo ocurrió el hecho de negocio; no cuándo un consumidor lo recibió. `event_id` identifica la entrega lógica del evento y `movement_id` permite correlacionarlo con el registro inmutable. El contrato rechaza propiedades no declaradas en ambos niveles para reducir la posibilidad de filtrar `unit_price`, `reference`, `notes` u otros campos accidentalmente.
+
+Ejemplo ilustrativo del contrato; la aplicación todavía no publica este evento:
+
+```json
+{
+	"event_id": "550e8400-e29b-41d4-a716-446655440000",
+	"event_name": "inventory.movement_recorded",
+	"event_version": 1,
+	"occurred_at": "2026-12-09T15:30:00Z",
+	"producer": "inventory-api",
+	"properties": {
+		"movement_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+		"product_id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+		"location_id": "6ba7b812-9dad-11d1-80b4-00c04fd430c8",
+		"movement_type": "ENTRADA",
+		"quantity": 5.5
+	}
+}
+```
+
 ## Evento de negocio frente a log técnico
 
 | Señal | Ejemplo | Pregunta que responde |
@@ -43,9 +68,9 @@ El hecho de negocio candidato es `inventory.movement_recorded`: significa que un
 
 No se debe inferir el evento de negocio únicamente de un log HTTP: un `POST` puede ser rechazado y una respuesta exitosa debe corresponder a una escritura confirmada. La latencia registrada por `PerformanceMiddleware` es telemetría técnica, no una venta ni un movimiento de inventario.
 
-## Pendiente para fases siguientes
+## Estado y pendientes
 
-- Fase 2 definirá el nombre final del evento, propiedades, tipos, versionado y contrato JSON.
+- Fase 2 está definida en el contrato v1; todavía no está instrumentada ni publicada por la API.
 - Fase 3 elegirá stream o batch según latencia requerida y consumidores, y documentará retención y métricas de evaluación.
 - Las métricas de ventas por local/moneda y las alertas por local abierto sin ventas requieren eventos POS y horario de apertura; no se pueden derivar del inventario disponible en este repo.
 - La captura compartida resume el ejercicio, pero no contiene una rúbrica legible completa. Los nombres de métricas obligatorias deben contrastarse con el enunciado íntegro antes de cerrar las fases siguientes.
