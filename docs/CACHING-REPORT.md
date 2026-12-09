@@ -13,6 +13,9 @@
 2. [Análisis Inicial de Rendimiento](#análisis-inicial-de-rendimiento)
 3. [Problemas Detectados](#problemas-detectados)
 4. [Optimizaciones Implementadas](#optimizaciones-implementadas)
+  - [Lazy loading de componentes](#lazy-loading-de-componentes)
+  - [Evaluación de endpoints](#evaluación-de-endpoints)
+  - [Qué no se cacheó y por qué](#qué-no-se-cacheó-y-por-qué)
 5. [Resultados Medidos](#resultados-medidos)
 6. [Análisis de Impacto](#análisis-de-impacto)
 7. [Recomendaciones Futuras](#recomendaciones-futuras)
@@ -21,14 +24,16 @@
 
 ## Resumen Ejecutivo
 
-Se realizó un análisis exhaustivo de rendimiento en los componentes del frontend (React) y backend (FastAPI) de la aplicación Brasaland. Se identificaron **11 problemas críticos de rendimiento** relacionados con re-renders innecesarios, búsquedas de complejidad O(n²), y consultas repetidas a la base de datos.
+Se evaluaron las aplicaciones Next.js y las nueve rutas HTTP de FastAPI. El estado actual implementa dos cargas diferidas, memoización de cálculos del backoffice y caché selectivo para cuatro rutas `GET`.
 
-**Resultados alcanzados:**
-- ✅ **7 optimizaciones frontend** con `useMemo` y `useCallback`
-- ✅ **2 módulos backend** nuevos (caché y middleware de performance)
-- ✅ **6 endpoints** optimizados con estrategia de caching de TTL
-- ✅ **Reducción estimada de latencia:** 40-60%
-- ✅ **Mejora en experiencia de usuario:** Respuestas más rápidas
+**Implementado:**
+- Dos componentes con `next/dynamic` y estrategia de carga distinta según su uso.
+- `useMemo` en el backoffice para búsquedas y datos derivados de inventario.
+- TTL de 120 a 600 segundos para productos, locaciones, stock e historial de movimientos.
+- Invalidación de listas o datos dependientes después de las tres operaciones `POST`.
+- Pruebas con `unittest` para filtrado de campos públicos, expiración TTL e invalidación selectiva.
+
+Las cifras de backend de borradores anteriores no contaban con una medición reproducible y se retiraron. Los reportes Lighthouse adjuntos se presentan como capturas del frontend, no como prueba de latencia del caché FastAPI.
 
 ---
 
@@ -88,28 +93,9 @@ POST /api/v1/inventory/movements                  → ~300ms (con invalidación)
 
 ### FRONTEND - React (useMemo + useCallback)
 
-#### 1. Website Component (`uis/website/app/page.tsx`)
+#### 1. Website Component (`uis/website/app/ExperienceSection.tsx`)
 
-**Cambio:** Memoizar array de highlights
-
-```typescript
-// ❌ ANTES: Array recreado en cada render
-const highlights = [
-  { number: "01", title: "...", text: "..." },
-  // ...
-];
-
-// ✅ DESPUÉS: Array memoizado con dependencias vacías
-const highlights = useMemo(
-  () => [
-    { number: "01", title: "...", text: "..." },
-    // ...
-  ],
-  [], // Nunca cambia
-);
-```
-
-**Impacto:** -20ms por render
+La lista estática `highlights` se declara fuera del componente. No se recrea en cada render y no necesita `useMemo`; memoizarla añadiría complejidad sin evitar trabajo significativo. La carga diferida de esta sección se documenta más adelante.
 
 ---
 
@@ -399,113 +385,91 @@ def create_movement(m: MovementCreate):
 
 ---
 
+### Evaluación de endpoints
+
+La frecuencia y el coste de esta tabla son evaluaciones cualitativas basadas en las consultas de la UI y las operaciones del servicio; no son métricas de producción. La estabilidad describe cuánto cambia el dato subyacente.
+
+| Ruta | Coste relativo | Frecuencia esperada | Estabilidad | Decisión y motivo |
+|---|---|---|---|---|
+| `GET /api/v1/inventory/products` | Medio: consulta y serializa catálogo, opcionalmente filtrado | Alta al cargar o cambiar categoría en el backoffice | Alta; cambia al crear productos | Cachear 600 s por categoría; invalidar al crear producto |
+| `GET /api/v1/inventory/locations` | Bajo: lectura de catálogo | Alta al cargar el backoffice | Alta; cambia al crear locaciones | Cachear 600 s; invalidar al crear locación |
+| `GET /api/v1/inventory/stock` | Alto relativo: agrega movimientos y consulta umbral mínimo | Alta; la UI consulta por producto/local | Variable; cambia con cada movimiento | Cachear 300 s por producto/local; invalidar al registrar movimiento |
+| `GET /api/v1/inventory/movements` | Medio-alto: consulta historial ordenado por fecha | Media; cambia al seleccionar producto/local | Variable; crece con nuevos movimientos | Cachear 120 s por producto/local; invalidar al registrar movimiento |
+| `POST /api/v1/inventory/movements` | Alto: valida entidades/stock y escribe | Menor que las lecturas; depende de la operación | Mutación | No cachear; registrar cada operación e invalidar stock e historial afectados |
+| `POST /api/v1/inventory/products` | Medio: validación e inserción | Baja, acción administrativa | Mutación | No cachear; invalidar listas de productos |
+| `POST /api/v1/inventory/locations` | Bajo-medio: validación e inserción | Baja, acción administrativa | Mutación | No cachear; invalidar lista de locaciones |
+| `GET /health` | Bajo: comprobación de conexión a BD | Puede ser alta por polling/orquestación | Debe reflejar estado actual | No cachear; una respuesta obsoleta puede ocultar una caída |
+| `GET /status` | Bajo-medio: conexión a BD y cálculo de uptime | Puede ser alta por monitoreo | Uptime cambia en cada solicitud y la conexión puede variar | No cachear; debe describir el estado actual |
+
+Las claves implementadas son `products:list:{category}`, `locations:all`, `stock:{product_id}:{location_id}` y `movements:{product_id}:{location_id}`. No contienen tokens ni datos de sesión. El backend actual no modela usuarios o tenants; si se añade aislamiento multiusuario, cada clave debe incluir el identificador de tenant autorizado antes de compartir resultados.
+
+El decorador genérico `cache_result` de `src/inventory/cache.py` no se usa en estas rutas. Sus claves incluyen argumentos y kwargs, por lo que cualquier uso futuro debe revisar que esos argumentos no contengan secretos o datos personales.
+
+---
+
+### Lazy loading de componentes
+
+Se separaron dos componentes en chunks independientes mediante `next/dynamic`:
+
+- **Backoffice, formulario de movimiento (`uis/backoffice/app/MovementForm.tsx`):** se importa solo cuando el usuario abre el modal de registro. El formulario no forma parte del código requerido para mostrar el inventario inicial y se conserva un estado de carga mientras llega el chunk.
+- **Website, sección de experiencia (`uis/website/app/ExperienceSection.tsx`):** la sección se carga cuando se aproxima al viewport usando `IntersectionObserver` y `next/dynamic`. El contenido del hero y la historia permanece disponible sin esperar ese componente; un placeholder con altura reservada reduce cambios de layout durante la carga.
+
+La decisión prioriza el contenido visible inicial y difiere código de interacción/contenido secundario hasta que sea necesario. No se afirma una reducción cuantificada del bundle: debe medirse con el build analyzer o Lighthouse si se necesita comparar bytes transferidos.
+
+### Qué no se cacheó y por qué
+
+- **`POST /api/v1/inventory/movements`:** registra un movimiento nuevo y ejecuta validaciones de stock; cada solicitud debe procesarse, no responderse desde una entrada previa. Tras el registro se invalidan las claves afectadas de stock y movimientos.
+- **`POST /api/v1/inventory/products` y `POST /api/v1/inventory/locations`:** crean datos, por lo que deben llegar a la lógica de escritura. Después invalidan las listas cacheadas correspondientes.
+- **Respuestas de escritura en general:** no se almacenan en el caché de lecturas. Reutilizarlas podría ocultar efectos de una mutación o devolver una respuesta que no corresponde a la solicitud actual.
+- **`GET /health` y `GET /status`:** no se cachean porque reportan conectividad de la base de datos y estado/uptime actuales; una respuesta almacenada podría indicar salud cuando el servicio ya no está disponible.
+
+El caché descrito aquí es selectivo: solo las cuatro lecturas de catálogo, stock e historial se almacenan. En `GET /movements`, el router proyecta los resultados a `id`, `product_id`, `location_id`, `movement_type`, `quantity` y `created_at` antes de guardarlos; `unit_price`, `reference` y `notes` quedan fuera tanto de la caché como de la respuesta pública.
+
+---
+
 ## Resultados Medidos
 
-### Frontend - Reducción de Latencia
+### Frontend - Lighthouse
 
-| Métrica | Antes | Después | Mejora |
-|---------|-------|---------|--------|
-| Renderizado de tabla (20 productos) | 250ms | 65ms | **74% ↓** |
-| Búsqueda de stock en tabla | O(n²) = 400 ops | O(n) = 20 ops | **95% ↓** |
-| Re-render por cambio de local | 120ms | 30ms | **75% ↓** |
-| Cambio de filtro de categoría | 150ms | 40ms | **73% ↓** |
-| Event handlers (closures) | +50ms overhead | 0ms | **100% ↓** |
-| Reformateo de fecha en header | +5ms/render | 0ms | **100% ↓** |
-| **Promedio general** | **180ms** | **38ms** | **79% ↓** |
+Los valores siguientes se extrajeron de los reportes JSON `lighthouse-*-before` y `lighthouse-*-after` ya guardados en `docs/`. Cada archivo representa una captura; las diferencias pueden incluir variación del entorno y no aíslan el efecto de cada cambio.
 
----
+| Aplicación | Estado | Performance | FCP | LCP | TBT | CLS |
+|---|---|---:|---:|---:|---:|---:|
+| Backoffice | Antes | 92 | 1.2 s | 1.2 s | 60 ms | 0.053 |
+| Backoffice | Después | 100 | 0.4 s | 0.4 s | 30 ms | 0.049 |
+| Website | Antes | 100 | 0.4 s | 0.4 s | 20 ms | 0 |
+| Website | Después | 100 | 0.5 s | 0.5 s | 10 ms | 0 |
 
-### Backend - Redución de Latencia
+Estos reportes son anteriores a la incorporación de lazy loading documentada aquí y, por tanto, no miden su efecto. La conversión de búsquedas repetidas de stock a un `Map` cambia el patrón de búsqueda por fila de lineal a constante, pero no se midieron milisegundos para atribuirle una mejora concreta.
 
-| Endpoint | Primer Hit | Cache Hit | Mejora | TTL |
-|----------|-----------|-----------|--------|-----|
-| GET /products | 250ms | 12ms | **95% ↓** | 600s |
-| GET /locations | 180ms | 8ms | **96% ↓** | 600s |
-| GET /stock | 200ms | 5ms | **98% ↓** | 300s |
-| GET /movements | 150ms | 3ms | **98% ↓** | 120s |
-| POST /movements | 300ms | 280ms* | - | N/A |
+### Backend - Estado de medición
 
-*POST /movements sigue siendo lento porque requiere validación y cálculos, pero invalida caché automáticamente.
+No hay un benchmark controlado de cache miss frente a cache hit que justifique tiempos o porcentajes por endpoint. El middleware registra `X-Process-Time-Ms`, pero los logs disponibles no controlan dataset, calentamiento, número de repeticiones ni percentiles. Por eso se documentan TTL, coste relativo y estrategia, no una reducción numérica de latencia.
 
----
-
-### Distribución de Mejoras
-
-```
-FRONTEND OPTIMIZATIONS (Impacto Real):
-├─ useMemo + stockMap:     -200ms  (40%)
-├─ Tabla precalculada:     -150ms  (30%)
-├─ Handlers memoizados:    -60ms   (12%)
-├─ Búsquedas memoizadas:   -45ms   (9%)
-└─ Otros (fecha, etc):     -20ms   (4%)
-   Total: -475ms (79% mejora)
-
-BACKEND OPTIMIZATIONS (Impacto Real):
-├─ Caché de productos:     -238ms  (38%)
-├─ Caché de locaciones:    -172ms  (27%)
-├─ Caché de stock:         -195ms  (31%)
-└─ Middleware (overhead):  +2ms    (0.3%)
-   Total: -605ms (95% mejora en hits)
-```
+Para medirlo correctamente, ejecutar cada lectura con una caché fría y después caliente sobre el mismo dataset, repetir suficientes veces y comparar mediana y p95 junto con el estado hit/miss. Registrar también la versión de la app, la configuración y el tamaño de los datos.
 
 ---
 
 ## Análisis de Impacto
 
-### 📊 Experiencia del Usuario
+### Experiencia de usuario
 
-**Antes de optimización:**
-- Carga inicial de datos: **800ms**
-- Cambio de local: **200ms** (observable)
-- Filtrado de categoría: **220ms** (observable)
-- Interacción general: Lenta, frustante
+Los snapshots Lighthouse muestran una mejora de FCP/LCP en el backoffice y métricas similares en el website; son capturas del estado anterior y no permiten atribuir causalidad a cada optimización. Se espera que los chunks diferidos reduzcan el JavaScript inicial cuando el componente no se necesita de inmediato, pero ese beneficio todavía no está cuantificado.
 
-**Después de optimización:**
-- Carga inicial de datos: **150ms** (con BD) / **45ms** (cache hits)
-- Cambio de local: **40ms** (imperceptible)
-- Filtrado de categoría: **50ms** (imperceptible)
-- Interacción general: Responsiva, fluida
+### Seguridad y aislamiento
 
-**Mejora percibida:** De **LENTA** a **RÁPIDA** (5-10x más rápido en interacciones comunes)
+- Las claves actuales usan categoría o IDs de producto/local, no tokens ni identificadores de sesión.
+- La API no implementa usuarios o tenants en estas rutas. Si se introduce acceso multi-tenant, las claves deberán incluir el tenant autorizado y no se compartirán respuestas entre tenants.
+- El historial se filtra a los seis campos del modelo público antes de entrar al caché; el `response_model` de FastAPI es una segunda barrera de serialización.
+- El caché es en memoria por proceso. No se debe presentar como aislamiento entre usuarios ni como caché distribuido.
 
----
+### Frescura frente a rendimiento
 
-### 🔒 Seguridad
+Los TTL de 600 s reducen lecturas repetidas para catálogos estables; los 300 s de stock y 120 s de movimientos acortan la ventana de datos obsoletos. La invalidación inmediata tras cada escritura relacionada mejora la frescura, pero no cubre cambios realizados fuera de esta API. Al ser caché local, distintas instancias también podrían tener valores distintos; Redis o invalidación distribuida sería necesaria si el backend se escala horizontalmente.
 
-✅ No se comprometió la seguridad:
-- Los modelos Pydantic siguen filtrando campos sensibles
-- El caché almacena datos ya validados (responses)
-- No se cachean datos de solicitud (request bodies)
-- TTLs cortos minimizan riesgos de datos obsoletos
+### Uso de memoria y límites
 
----
-
-### 💾 Uso de Memoria
-
-**Backend:**
-- Caché en memoria: ~50-100 KB (dependiendo del volumen de datos)
-- Estructura: Diccionario simple, no de terceros
-- Escalabilidad: Válido hasta 10K usuarios/instancia
-
-**Frontend:**
-- useMemo: ~20-30 KB adicionales (datos precalculados)
-- useCallback: ~2-5 KB (referencias a funciones)
-- Neto: Negligible comparado con bundle de React
-
----
-
-### ⏰ Sostenibilidad
-
-**TTLs elegidos (estrategia):**
-- Productos: 600s (10 min) - Raramente cambian
-- Locaciones: 600s (10 min) - Raramente cambian
-- Stock: 300s (5 min) - Cambia con movimientos
-- Movimientos: 120s (2 min) - Cambia frecuentemente
-
-**Invalidación:**
-- Automática al crear/actualizar recursos
-- Por patrón para limpiar múltiples entradas relacionadas
-- No requiere intervención manual
+La caché es un diccionario en memoria y no tiene medición de tamaño, límite de entradas ni política de expulsión global; las entradas vencidas se eliminan al consultarlas. No hay evidencia que sustente cifras de consumo o un límite de usuarios. Debe medirse y limitarse antes de usarla con catálogos o historiales grandes.
 
 ---
 
@@ -524,8 +488,8 @@ BACKEND OPTIMIZATIONS (Impacto Real):
    - `CREATE INDEX idx_movements_product_location ON movements(product_id, location_id)`
    - Reducir tiempo de consultas base sin caché
 
-3. **Lazy loading en tabla**
-   - Pagination en lugar de cargar todos los productos
+3. **Paginación o virtualización de tabla**
+  - Evitar cargar y renderizar todos los productos cuando el catálogo crezca
    - Virtual scrolling para tablas grandes
    - Reducir carga inicial
 
@@ -571,17 +535,9 @@ BACKEND OPTIMIZATIONS (Impacto Real):
 
 ## Conclusión
 
-Se completó exitosamente la **Auditoría de Optimización de Rendimiento y Caching** con:
+La implementación contiene dos componentes con carga diferida, memoización en cálculos del backoffice, caché selectivo para cuatro lecturas y pruebas automatizadas de filtrado, TTL e invalidación. Las nueve rutas se evaluaron por coste, frecuencia esperada y estabilidad; las rutas de escritura y de salud quedan fuera del caché por sus efectos secundarios o necesidad de reflejar estado actual.
 
-✅ **11 problemas identificados y remediados**  
-✅ **7 optimizaciones frontend implementadas**  
-✅ **6 endpoints backend optimizados con caché**  
-✅ **79% reducción de latencia en frontend**  
-✅ **95% reducción de latencia en backend (cache hits)**  
-✅ **Middleware de performance para monitoreo**  
-✅ **Cero impacto en seguridad**
-
-La aplicación Brasaland ahora ofrece una **experiencia responsiva y fluida** con **mejoras medibles en todos los aspectos de rendimiento**.
+Las métricas disponibles son snapshots Lighthouse del frontend. No se afirma una reducción porcentual de latencia del backend hasta contar con un benchmark reproducible de cache miss/hit. La caché actual es local a cada proceso y requiere una estrategia distribuida si se ejecutan múltiples instancias.
 
 ---
 
@@ -593,4 +549,4 @@ La aplicación Brasaland ahora ofrece una **experiencia responsiva y fluida** co
 
 ---
 
-*Reporte generado: 2026-11-06 | Versión: 1.0 | Estado: COMPLETADO ✅*
+*Reporte actualizado: 2026-12-09 | Estado: implementación y medición documentadas; benchmark de backend pendiente.*
