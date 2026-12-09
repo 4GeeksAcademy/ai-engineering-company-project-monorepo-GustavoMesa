@@ -6,6 +6,20 @@ Este documento define qué hechos del dominio de inventario conviene observar y 
 
 Brasaland opera 14 restaurantes en Colombia y Florida. El alcance de esta primera fase se limita al flujo de inventario implementado en la API. Ventas POS, compras/proveedores, fidelización y actividad de clientes son fuentes futuras: el repositorio no contiene actualmente sus integraciones ni sus contratos de datos.
 
+## Cómo empezar el proyecto
+
+1. Usar `CONTEXT.md` como fuente de contexto de Brasaland y `specs/inventory-manager/spec.md` como contrato del flujo de inventario implementado.
+2. Mantener el trabajo en la rama única `feature/telemetry-plan`, creada desde `main` actualizado; usar commits separados por fase, como define `AGENTS.md`.
+3. Guardar la documentación transversal en `docs/` y el contrato JSON compartido en `shared/`, de acuerdo con el README raíz.
+
+## Qué necesitas hacer
+
+| Fase | Objetivo | Artefacto/evidencia |
+|---|---|---|
+| 1. Catálogo y flujo | Identificar entidades, relaciones, fuente de verdad y recorrido del inventario | Catálogo, cardinalidades y flujo de movimientos en este plan |
+| 2. Eventos y esquema | Definir taxonomía, propiedades, tipos, versionado y privacidad | Eventos `inventory.movement_recorded` y `inventory.low_stock_detected`; `shared/event-schema.json` |
+| 3. Entrega y evaluación | Elegir stream/batch, definir métricas, trade-offs y pasos de entrega | Estrategia, fórmulas, criterios de aceptación y checklist de entrega en este plan |
+
 ## Catálogo de entidades
 
 El catálogo parte de `specs/inventory-manager/spec.md`. Las entidades describen el estado y los registros persistidos; no todos sus campos deben copiarse a eventos.
@@ -108,7 +122,7 @@ No se debe inferir el evento de negocio únicamente de un log HTTP: un `POST` pu
 
 - La taxonomía y el contrato v1 cubren el movimiento persistido y la transición a stock bajo; todavía no están instrumentados ni publicados por la API.
 - Las métricas de ventas por local/moneda y las alertas por local abierto sin ventas requieren eventos POS y horario de apertura; no se pueden derivar del inventario disponible en este repo.
-- La captura compartida resume el ejercicio, pero no contiene una rúbrica legible completa. Los nombres de métricas obligatorias deben contrastarse con el enunciado íntegro antes de cerrar las fases siguientes.
+- El README raíz es una guía general de estructura y no enumera esta rúbrica. Este plan se contrasta con los ocho criterios compartidos para el ejercicio; las cifras de latencia y volumen que siguen son objetivos/procedimientos propuestos, no mediciones existentes.
 
 ## Estrategia de entrega — stream y batch
 
@@ -126,29 +140,56 @@ Un proceso programado puede agregar movimientos por día, producto, categoría y
 
 El informe ejecutivo de ventas los lunes a las 7:00 es una necesidad del contexto empresarial, pero requiere eventos de ventas del POS, zonas horarias de los locales y reglas de conversión COP/USD. El flujo de inventario actual no aporta esos datos; esa métrica queda fuera del alcance implementado.
 
+### Volumen y coste
+
+No hay conteos de movimientos por local ni tamaños de payload medidos, por lo que no se presenta un coste monetario ficticio. Durante un baseline de 14 días se propone medir movimientos únicos/local/día, pico de eventos/minuto y bytes serializados por tipo. El almacenamiento retenido se estima con `eventos únicos/día × tamaño medio del evento × días de retención × factor de réplica`.
+
+Para 14 locales y un volumen aún desconocido, la propuesta inicial es un outbox con un worker y una cola/broker gestionado compartido; no un tópico por local ni Kafka dedicado antes de medir. Revisar la tecnología si el pico, la latencia o el backlog incumplen los objetivos acordados. La latencia p95 ≤ 60 s del stream es un objetivo inicial por validar con Operaciones, no una medición.
+
 ### Trade-off explícito
 
-| Patrón | Beneficio | Coste / límite |
+| Patrón | Frescura y fiabilidad | Volumen/coste y límite |
 |---|---|---|
-| Stream | Baja latencia para proyecciones y alertas operativas | Más componentes, reintentos, monitoreo, orden parcial y deduplicación; requiere tratar eventos tardíos |
-| Batch | Simplicidad para agregados, auditoría y reportes históricos | Los datos solo se actualizan en cada ejecución; no sirve por sí solo para alertas inmediatas |
+| Stream | Meta inicial p95 ≤ 60 s para proyectar stock y activar alertas; outbox, reintentos y deduplicación por `event_id` protegen la publicación | Coste operacional mayor; empezar con cola/broker compartido y medir throughput/backlog antes de escalar |
+| Batch | Frescura por ejecución; adecuado para tendencias semanales y reportes reproducibles, con ventanas re-procesables | Menor coste y complejidad, pero no sirve por sí solo para alertas inmediatas |
 
-Se elige stream para cambios de stock que requieren visibilidad operativa y batch para análisis histórico. La frecuencia y el objetivo de latencia exactos se fijarán con la rúbrica completa y los consumidores reales, no se inventan en esta propuesta.
+Se elige stream para movimientos y cruces a stock bajo que requieren visibilidad operativa; batch para agregados históricos y el resumen semanal. La meta de 60 s es provisional y el volumen/coste se recalcularán tras el baseline de 14 días. Para informes por día de negocio se necesita mapear cada `location_id` a una zona IANA; el modelo actual solo guarda país y ciudad.
 
 ### Métricas propuestas
 
-| Métrica | Tipo | Cálculo / uso | Fuente o límite |
+| Métrica | Tipo | Fórmula, ventana y dimensiones | Fuente / interpretación |
 |---|---|---|---|
-| Movimientos registrados por tipo/local | Negocio | Conteo de `ENTRADA`, `SALIDA` y `MERMA` por ventana y local | `inventory.movement_recorded`; agrupar por periodo y `location_id` |
-| Variación neta de cantidad por producto/local | Negocio | Entradas positivas; salidas y mermas negativas | Evento más catálogo de productos; agrupar por unidad de medida |
-| Transiciones a stock bajo mínimo | Negocio/operativa | Conteo de eventos de cruce a estado bajo, deduplicado por `event_id` | `inventory.low_stock_detected`; no equivale al número de consultas con `alert: true` |
-| Stock bajo mínimo | Negocio/operativa | Stock proyectado comparado con `stock_minimo` | Requiere mantener proyección desde eventos y sincronizar el catálogo; un evento aislado no basta |
-| Tasa de rechazo de movimientos | Técnica/operativa | Rechazos por stock insuficiente / intentos de `POST` | Métrica de API separada; los intentos rechazados no son eventos de negocio |
-| Fallos de validación/publicación | Técnica | Conteo por causa, sin incluir texto libre ni datos personales | API, outbox y productor; identificar fallos sin registrar `notes` o `reference` |
-| Latencia de procesamiento del evento | Técnica | `consumed_at - occurred_at`, seguir p50/p95 y retraso máximo | Productor/consumidor; medir timestamps UTC y vigilar eventos tardíos |
-| Duplicados y reintentos | Técnica | Eventos repetidos por `event_id` y cantidad de reintentos | Consumidor/outbox; una entrega repetida no debe duplicar el efecto de negocio |
+| Movimientos registrados | Negocio | `COUNT(DISTINCT event_id)` por ventana de 15 min y día, `movement_type`, `location_id` | `inventory.movement_recorded`; deduplicar reintentos por `event_id` |
+| Variación neta de cantidad | Negocio | `SUM(ENTRADA quantity) - SUM(SALIDA quantity) - SUM(MERMA quantity)` por producto/local/unidad y día de negocio | Evento y catálogo; agrupar por `product_id`, `location_id`, `unit`; usar zona IANA del local |
+| Transiciones a stock bajo | Negocio/operativa | `COUNT(DISTINCT event_id)` por producto/local/día y semana | `inventory.low_stock_detected`; cuenta cruces, no consultas ni duración del estado |
+| Pares actualmente bajo mínimo | Negocio/operativa | `COUNT(DISTINCT (product_id, location_id))` donde `current_stock < stock_minimo` en una instantánea | Proyección y catálogo sincronizados; no equivale al conteo de eventos de transición |
+| Tasa de rechazo por stock insuficiente | Técnica/operativa | `POST /movements` con `reason_code=stock_insuficiente / todos los POST /movements × 100` por ventana de 15 min/local; si denominador=0, N/A | Requiere contador estructurado de API; intentos rechazados no son eventos de negocio |
+| Tasa de fallos de publicación | Técnica | `intentos de publicación fallidos / intentos totales × 100` por evento y ventana de 5 min; si denominador=0, N/A | Outbox/productor; registrar código de error, nunca texto libre |
+| Latencia de procesamiento | Técnica | p50/p95 de `first_processed_at - occurred_at` por tipo de evento en ventanas de 15 min | Consumidor; una muestra por `event_id`, timestamps UTC |
+| Entregas duplicadas | Técnica | `entregas con event_id ya procesado / entregas totales × 100` por consumidor y ventana de 15 min | Dedupe del consumidor; una repetición no debe duplicar efectos de negocio |
+| Volumen y bytes | Técnica/coste | Eventos únicos por local/día, pico de eventos/minuto y bytes serializados/día | Baseline de 14 días; alimenta el modelo de coste de volumen anterior |
 
 La retención de eventos y logs no se fija sin una política aprobada por el negocio y requisitos legales. Debe definirse por separado para eventos operativos y logs técnicos, con acceso mínimo y borrado verificable.
+
+## Qué vamos a evaluar
+
+| Criterio | Evidencia de aceptación |
+|---|---|
+| 1. Entidades, IDs y relaciones | Catálogo, UUIDs, cardinalidades, relaciones y clave compuesta lógica del stock |
+| 2. Flujo de inventario | Validación, persistencia, inmutabilidad, stock derivado y rechazo de stock insuficiente |
+| 3. Métricas | Fórmulas, unidades, ventanas, dimensiones, denominadores y fuente definidos; supuestos no medidos etiquetados |
+| 4. Taxonomía | Dos eventos con nombre, momento de emisión, propiedades y regla de transición claros |
+| 5. JSON Schema | Draft 2020-12; ambos ejemplos válidos; campos extra y payloads cruzados rechazados |
+| 6. Plan por fases | Fases 1–3 y entregables enumerados al inicio del plan |
+| 7. Stream vs. batch | Frescura, fiabilidad, volumen/coste y trade-off justificados; meta de 60 s explícitamente provisional |
+| 8. Coherencia y entrega | Rutas correctas, relación plan-esquema y pasos Git descritos abajo |
+
+## Cómo entregar
+
+- Entregar `docs/telemetry-plan.md` y `shared/event-schema.json`.
+- Trabajar en la única rama `feature/telemetry-plan`; mantener un commit en español con prefijo convencional por fase.
+- Validar el esquema con Draft 2020-12 usando ejemplos válidos de ambos eventos y casos inválidos de campo extra/evento cruzado; ejecutar `git diff --check`.
+- Subir la rama a `origin` y abrir una PR hacia `main` si GitHub muestra commits comparables. No hacer push directo a `main`. Si `main` ya contiene la rama, no crear una PR vacía; confirmar con el instructor cómo registrar la entrega.
 
 ## Aprendizajes clave
 
@@ -156,3 +197,4 @@ La retención de eventos y logs no se fija sin una política aprobada por el neg
 - El movimiento persistido es la fuente de verdad; el stock es una proyección derivada y se puede reconstruir desde el historial.
 - Stream y batch no son excluyentes: se eligen según frescura requerida, coste operativo y uso posterior.
 - El esquema estricto reduce filtraciones y cambios accidentales; versionar el evento permite evolucionar consumidores de forma controlada.
+- El volumen no se adivina: se mide y se usa para decidir cuándo una solución gestionada ligera deja de ser suficiente.
