@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Brasaland inventory telemetry events",
+  "description": "Contracts for inventory business events. This schema describes events; it does not instrument or publish them.",
+  "$defs": {
+    "envelope": {
+      "type": "object",
+      "required": [
+        "event_id",
+        "event_name",
+        "event_version",
+        "occurred_at",
+        "producer",
+        "properties"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Stable unique identifier for this event, retained across delivery retries."
+        },
+        "event_name": {
+          "type": "string"
+        },
+        "event_version": {
+          "const": 1
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC timestamp when the business event occurred."
+        },
+        "producer": {
+          "const": "inventory-api"
+        },
+        "properties": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "movementRecordedProperties": {
+      "type": "object",
+      "required": [
+        "movement_id",
+        "product_id",
+        "location_id",
+        "movement_type",
+        "quantity"
+      ],
+      "properties": {
+        "movement_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Identifier of the immutable inventory movement."
+        },
+        "product_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "location_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "movement_type": {
+          "type": "string",
+          "enum": [
+            "ENTRADA",
+            "SALIDA",
+            "MERMA"
+          ]
+        },
+        "quantity": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "lowStockDetectedProperties": {
+      "type": "object",
+      "required": [
+        "trigger_movement_id",
+        "product_id",
+        "location_id",
+        "current_stock",
+        "stock_minimo",
+        "unit"
+      ],
+      "properties": {
+        "trigger_movement_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Persisted movement that caused the threshold crossing."
+        },
+        "product_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "location_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "current_stock": {
+          "type": "number",
+          "minimum": 0
+        },
+        "stock_minimo": {
+          "type": "number",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "allOf": [
+        {
+          "$ref": "#/$defs/envelope"
+        },
+        {
+          "properties": {
+            "event_name": {
+              "const": "inventory.movement_recorded"
+            },
+            "properties": {
+              "$ref": "#/$defs/movementRecordedProperties"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/$defs/envelope"
+        },
+        {
+          "properties": {
+            "event_name": {
+              "const": "inventory.low_stock_detected"
+            },
+            "properties": {
+              "$ref": "#/$defs/lowStockDetectedProperties"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
