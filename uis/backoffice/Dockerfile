@@ -2,12 +2,13 @@ FROM node:20-alpine AS dependencies
 
 WORKDIR /app
 
-COPY package*.json ./
+COPY uis/backoffice/package*.json ./
 RUN npm ci
 
 FROM dependencies AS development
 
-COPY . .
+COPY uis/backoffice/ ./
+COPY docs/telemetry/event-schemas.json /docs/telemetry/event-schemas.json
 
 EXPOSE 3001
 
@@ -17,8 +18,14 @@ FROM dependencies AS builder
 
 ARG INVENTORY_API_URL=http://services:8000/api/v1/inventory
 ENV INVENTORY_API_URL=${INVENTORY_API_URL}
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+ENV NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
+ENV NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY}
 
-COPY . .
+COPY uis/backoffice/ ./
+COPY docs/telemetry/event-schemas.json /docs/telemetry/event-schemas.json
+RUN node -e "for (const key of ['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']) if (!process.env[key]) { console.error('Falta la configuración pública de Supabase para el build.'); process.exit(1); }"
 RUN mkdir -p public && npm run build
 
 FROM node:20-alpine AS production

@@ -11,6 +11,8 @@ services:
       target: production
       args:
         INVENTORY_API_URL: http://services:8000/api/v1/inventory
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}
     environment:
       NODE_ENV: production
     volumes: !reset []
