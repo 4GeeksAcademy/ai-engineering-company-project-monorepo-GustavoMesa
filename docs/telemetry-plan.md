@@ -89,7 +89,60 @@ El contrato exige los campos comunes de inventario y la correspondencia `CO`/`CO
 
 JSON Schema comprueba estructura y restricciones locales, pero no verifica la existencia de entidades, la correspondencia entre producto y unidad, la confirmación de transacciones, el cruce efectivo de umbral, la aritmética de la variación de precio ni la ausencia semántica de PII en un UUID. Estas comprobaciones corresponden al productor y a la validación de datos. El contrato tampoco garantiza deduplicación, entrega o autorización.
 
-La Fase 3 abordará riesgos, exclusiones, entrega y revisión final; su contenido aún no está aprobado.
+## Fase 3 — Riesgos, exclusiones y entrega
+
+### Riesgos y controles
+
+| Riesgo | Consecuencia | Control propuesto |
+|---|---|---|
+| Datos de personas o texto libre en eventos | Exposición de datos personales o credenciales. | Listas permitidas por tipo, rechazo de campos extra y revisión del productor. Los UUID de `userId` y `sessionId` son seudónimos, no anónimos; restringir el acceso, la vinculación y el tiempo de conservación conforme a una política aprobada. Nunca enviar nombres, correos ni datos de clientes en `properties`. |
+| Datos obligatorios inexistentes o incompletos | Eventos inventados o cobertura sesgada. | Identificar las fuentes de proveedor, precio, motivo, usuario y orden antes de instrumentar. No publicar eventos incompletos ni fabricar valores; registrar el fallo técnico sin PII y medir su frecuencia. |
+| COP y USD o unidades mezcladas | Agregados financieros o cantidades incorrectas. | Validar `CO`/`COP` y `US`/`USD`; agrupar por moneda y por producto/unidad. No convertir moneda en telemetría ni inferir país a partir del idioma. |
+| Duplicados o pérdida entre escritura y publicación | Totales incorrectos o hechos ausentes. | Diseñar un outbox transaccional, reintentos y deduplicación por `event_id` estable; conciliar periódicamente eventos frente a movimientos. Son controles propuestos, no infraestructura ya implementada. |
+| Alertas engañosas de stock o precio | Reposición o renegociación innecesarias. | Verificar el cruce real del mínimo y usar una referencia histórica comparable por producto/proveedor/unidad/moneda. Acordar ventana, dirección y umbral del precio antes de activar la señal. |
+| Fechas o cobertura incompletas | Semanas y comparaciones por local incorrectas. | Registrar el instante en UTC y mantener una zona horaria IANA validada por local para calcular la semana de negocio. Medir cobertura y retraso antes de presentar reportes como completos. |
+| Contrato válido pero semánticamente incorrecto | Un productor cumple el esquema pero informa un hecho falso. | Validar contra las fuentes y reglas de negocio, incluidos existencia de entidades, confirmación de escritura, coherencia de cantidades y cálculo de la variación. JSON Schema por sí solo no garantiza estas condiciones. |
+| Cambio incompatible de contrato | Consumidores dejan de procesar eventos. | Acordar compatibilidad y responsables antes de cambiar campos; versionar el esquema y validar productor y consumidores antes de desplegar. |
+
+### Exclusiones y dependencias
+
+- **Fuera de esta entrega:** instrumentación, captura, broker, almacenamiento, despliegue, dashboards, alertas operativas y datos semilla. El briefing los sitúa en proyectos posteriores; este trabajo entrega diseño y contrato, no una integración de punta a punta.
+- **Ventas POS, ticket medio y local abierto sin ventas:** requieren integraciones de ventas, horarios y reglas propias. No se pueden calcular a partir de movimientos de inventario.
+- **Conversión COP/USD:** queda fuera de telemetría. Si un reporte ejecutivo futuro necesita una moneda común, deberá definir su propia fuente y fecha de tipo de cambio.
+- **CRM, fidelización, RR. HH. y datos de clientes:** no son necesarios para estas señales; quedan fuera para reducir alcance y exposición de datos.
+- **Órdenes, proveedores y precios históricos:** el briefing los requiere, pero el modelo de inventario actual no los garantiza. Su diseño e integración son dependencias previas a publicar las señales correspondientes.
+- **Semillas sugeridas por el briefing:** los 8–10 productos, tres locales y proveedores, órdenes y casos de alerta son objetivos de proyectos posteriores de captura y almacenamiento; aquí no se afirma que existan ni que se hayan ejecutado.
+- **Retención, costes y umbrales de servicio:** requieren aprobación del negocio, requisitos legales y mediciones. No se presentan cifras propuestas como si fueran compromisos o resultados medidos.
+
+### Estrategia de entrega y validación
+
+1. Entregar exactamente [`docs/telemetry-plan.md`](telemetry-plan.md) y [`shared/event-schemas.json`](../shared/event-schemas.json). El esquema singular anterior es histórico y no forma parte de la entrega nueva.
+2. En la futura captura, validar el evento con Draft 2020-12 y comprobación de formatos, verificar reglas semánticas y publicar solo después de confirmar el hecho. Para rechazos, registrar el rechazo sin afirmar que hubo escritura.
+3. Para señales operativas, evaluar un flujo de eventos con outbox y procesamiento idempotente; para informes históricos, agregar por lote por local, país, semana, producto, unidad y moneda. No dar por implementados estos componentes.
+4. Antes de pasar a producción, ejecutar casos válidos para cada tipo y casos inválidos: campos obligatorios ausentes, PII o propiedades extra, país/moneda incompatible, razón de merma inválida, UUID/fecha inválidos y propiedades de otro tipo de evento.
+5. Validar además contra datos reales autorizados o semillas sintéticas que el evento corresponda al hecho fuente, que los reintentos no dupliquen resultados y que el stock y las variaciones coincidan con el dominio. No usar datos de clientes o empleados como semillas.
+6. La revisión de la PR debe confirmar fuentes y responsabilidades, autorización de acceso, política de retención, zonas horarias, umbrales y planes de observabilidad antes de cualquier implementación.
+
+Comprobaciones reproducibles desde la raíz del repositorio, con Python y `jsonschema` instalados:
+
+```powershell
+python -m json.tool shared\event-schemas.json > $null
+python -c "import json; from jsonschema import Draft202012Validator; s=json.load(open(r'shared\event-schemas.json', encoding='utf-8')); Draft202012Validator.check_schema(s); print('JSON Schema válido')"
+git diff --check
+```
+
+La comprobación del esquema anterior no sustituye los casos válidos e inválidos ni las validaciones semánticas. Al validar eventos, usar `Draft202012Validator(schema, format_checker=FormatChecker())` para comprobar los formatos.
+
+### Checklist de evaluación para la PR
+
+- [x] Seis señales obligatorias de inventario y ocho adicionales, con hipótesis y decisión por evento.
+- [x] Entidades del briefing, relaciones y distinción entre requisitos futuros y modelo actual.
+- [x] Campos mínimos de inventario, motivos de merma y correspondencia país/moneda en el contrato.
+- [x] Envelope con `sessionId`, `userId`, `requestId`, `schemaVersion` y campos comunes documentados.
+- [x] Riesgos, exclusiones, dependencias y separación entre diseño e implementación.
+- [x] Esquema Draft 2020-12 comprobado con ejemplos de los 14 tipos y casos inválidos representativos durante la Fase 2.
+- [ ] Revalidar los dos archivos finales y revisar la PR antes de integrarla.
+- [ ] Acordar fuentes, privacidad, retención, umbrales y responsables antes de instrumentar.
 
 ---
 
