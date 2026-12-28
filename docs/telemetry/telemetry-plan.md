@@ -119,7 +119,7 @@ El catálogo contiene **6 eventos obligatorios y 14 oportunidades adicionales**.
 
 ### Estado de la corrección
 
-La Fase 1 corregida está integrada. La Fase 2 está en revisión; el apartado de la Fase 3 se conserva temporalmente como referencia y se actualizará en su rama.
+Las Fases 1 y 2 corregidas están integradas. La Fase 3 está en revisión.
 
 ## Fase 2 — Envelope y esquemas
 
@@ -193,13 +193,49 @@ El grupo común de inventario **I** contiene `location_id`, `country`, `product_
 | `navigation_product_history_viewed` | `product_id`, `location_id` | — |
 | `error_stock_load_failed` | `operation`, `error_code` | `location_id` solo si fue validado |
 
-Los dos eventos de formulario requieren `interactionId` en el envelope, no en `properties`. El UUID se genera aleatoriamente por apertura y se reutiliza solo para el abandono de esa interacción; no debe codificar la identidad de una persona.
+Los dos eventos de formulario requieren `interactionId` en el envelope, no en `properties`. El UUID se genera aleatoriamente por apertura y se reutiliza en su abandono o en los eventos de movimiento confirmados originados por ese formulario; no debe codificar la identidad de una persona.
 
 JSON Schema comprueba estructura y restricciones locales, pero no verifica la existencia de entidades, la correspondencia entre producto y unidad, la confirmación de transacciones, el cruce efectivo de umbral, la aritmética de la variación de precio ni la ausencia semántica de PII en un UUID. Estas comprobaciones corresponden al productor y a la validación de datos. El contrato tampoco garantiza deduplicación, entrega o autorización.
 
 ## Fase 3 — Riesgos, exclusiones y entrega
 
-**Pendiente de revisión en su fase:** las instrucciones y el checklist siguientes pertenecen a la entrega anterior y deben actualizarse después de corregir el esquema.
+Esta fase define el modo de entrega de cada evento, los controles de frecuencia y el alcance de la entrega de diseño. Ningún componente de captura, cola o almacenamiento se presenta como implementado.
+
+### Decisión de entrega por evento
+
+**Stream** significa procesar hechos conforme llegan para una decisión operativa cercana en el tiempo; **batch** significa procesarlos en lotes periódicos para análisis. La selección depende de la urgencia de uso, no del tamaño del evento. El lote inicial propuesto es cada 15 minutos; la meta de stream es p95 de procesamiento de 60 segundos. Son objetivos iniciales por validar, no mediciones ni compromisos aprobados. Ambos caminos conservarán eventos válidos para análisis semanal.
+
+| Evento | Modo | Justificación por necesidad |
+|---|---|---|
+| `inbound_order_created` | Stream | Una recepción cambia la disponibilidad; Operaciones necesita verla pronto. |
+| `outbound_order_created` | Stream | El consumo afecta el stock y la decisión de reabastecer. |
+| `stock_waste_registered` | Stream | La merma reduce el stock y puede requerir intervención operativa. |
+| `stock_threshold_triggered` | Stream | El cruce del mínimo requiere una alerta de reposición oportuna. |
+| `direct_stock_edit_rejected` | Stream | Intentos reiterados de omitir controles requieren revisión operativa y de seguridad. |
+| `ingredient_price_variance_detected` | Stream | Una variación validada puede requerir revisión temprana de compras. |
+| `auth_login_succeeded` | Batch | La adopción se analiza por periodos; no exige actuar por cada acceso. |
+| `auth_login_failed` | Stream | Un aumento de fallos puede indicar una incidencia de acceso que necesita atención rápida. |
+| `auth_session_expired` | Batch | Revisar la frecuencia de expiración permite ajustar el flujo sin una alerta por sesión. |
+| `performance_page_rendered` | Batch | Los percentiles de carga se analizan por ventana, no por una carga aislada. |
+| `performance_api_completed` | Batch | La latencia por operación se evalúa en agregados para priorizar optimizaciones. |
+| `error_api_occurred` | Stream | Un aumento de fallos de API puede interrumpir operaciones y requiere detección rápida. |
+| `error_ui_occurred` | Batch | La priorización de errores de interfaz se hace por tendencia; la falla de carga crítica se observa por separado. |
+| `navigation_page_viewed` | Batch | La navegación se analiza por periodos para mejorar formación y diseño. |
+| `navigation_movement_form_opened` | Batch | El inicio del formulario alimenta el análisis de uso, no una alerta inmediata. |
+| `navigation_movement_form_abandoned` | Batch | La tasa de abandono se revisa por periodos para mejorar el flujo. |
+| `error_movement_validation_failed` | Stream | Un aumento de rechazos puede bloquear el registro de movimientos durante el turno. |
+| `navigation_category_filter_applied` | Batch | El uso de filtros orienta mejoras de navegación sin urgencia por acción. |
+| `navigation_product_history_viewed` | Batch | El uso del historial se revisa como tendencia de trazabilidad. |
+| `error_stock_load_failed` | Stream | La falta de existencias visibles puede impedir una decisión operativa inmediata. |
+
+### Frecuencia, throttle y debounce
+
+- **Hechos de negocio y seguridad:** no aplicar muestreo, throttle ni debounce a las seis señales obligatorias, fallos de acceso, errores de API, rechazos de validación o fallos de carga. Conservar cada hecho válido; los reintentos de entrega reutilizan `eventId` y el consumidor los deduplica.
+- **Notificaciones, no eventos:** para alertas repetidas, enviar como máximo una notificación por combinación de tipo y dimensiones disponibles en cinco minutos, incluyendo el conteo de hechos de la ventana. Para stock usar local/producto; para precio usar local/producto/proveedor/moneda; para errores usar productor y códigos permitidos. No agrupar por usuario, correo o IP. Esta limitación no descarta eventos ni cambia los totales; un nuevo cruce de stock sigue siendo un hecho distinto.
+- **Filtro de categoría:** aplicar debounce de 300 ms a cambios rápidos del selector y emitir solo la selección estable que realmente se aplica. No registrar selecciones intermedias; la métrica cuenta filtros aplicados, no pulsaciones.
+- **Pantallas, historial y rendimiento:** emitir una vez por visita o medición terminada, no por cada renderizado interno. Evitar duplicados de la misma acción usando su identidad estable; no fusionar visitas o mediciones distintas. No se propone muestreo inicial.
+- **Formulario:** emitir una apertura por `interactionId` y un abandono solo si esa interacción termina sin confirmación. El frontend debe enviar el ID técnico al backend por un campo o cabecera validada; el backend lo conserva en el envelope de los eventos resultantes, sin copiarlo a `properties`. Cuando una confirmación produce varias líneas, conservar el mismo ID en todas; contar formularios por interacción, no por líneas.
+- **Capacidad y pérdida:** si la cola o el lote falla, almacenar y reintentar mediante una implementación de outbox o mecanismo equivalente con límites y alertas explícitas; medir retraso, fallos y descartes. Los intervalos son propuestas que deben ajustarse tras medir volumen y acordar objetivos.
 
 ### Riesgos y controles
 
@@ -208,11 +244,19 @@ JSON Schema comprueba estructura y restricciones locales, pero no verifica la ex
 | Datos de personas o texto libre en eventos | Exposición de datos personales o credenciales. | Listas permitidas por tipo, rechazo de campos extra y revisión del productor. Los UUID de `userId` y `sessionId` son seudónimos, no anónimos; restringir el acceso, la vinculación y el tiempo de conservación conforme a una política aprobada. Nunca enviar nombres, correos ni datos de clientes en `properties`. |
 | Datos obligatorios inexistentes o incompletos | Eventos inventados o cobertura sesgada. | Identificar las fuentes de proveedor, precio, motivo, usuario y orden antes de instrumentar. No publicar eventos incompletos ni fabricar valores; registrar el fallo técnico sin PII y medir su frecuencia. |
 | COP y USD o unidades mezcladas | Agregados financieros o cantidades incorrectas. | Validar `CO`/`COP` y `US`/`USD`; agrupar por moneda y por producto/unidad. No convertir moneda en telemetría ni inferir país a partir del idioma. |
-| Duplicados o pérdida entre escritura y publicación | Totales incorrectos o hechos ausentes. | Diseñar un outbox transaccional, reintentos y deduplicación por `event_id` estable; conciliar periódicamente eventos frente a movimientos. Son controles propuestos, no infraestructura ya implementada. |
+| Duplicados o pérdida entre escritura y publicación | Totales incorrectos o hechos ausentes. | Diseñar un outbox transaccional, reintentos y deduplicación por `eventId` estable; conciliar periódicamente eventos frente a movimientos. Son controles propuestos, no infraestructura ya implementada. |
 | Alertas engañosas de stock o precio | Reposición o renegociación innecesarias. | Verificar el cruce real del mínimo y usar una referencia histórica comparable por producto/proveedor/unidad/moneda. Acordar ventana, dirección y umbral del precio antes de activar la señal. |
 | Fechas o cobertura incompletas | Semanas y comparaciones por local incorrectas. | Registrar el instante en UTC y mantener una zona horaria IANA validada por local para calcular la semana de negocio. Medir cobertura y retraso antes de presentar reportes como completos. |
 | Contrato válido pero semánticamente incorrecto | Un productor cumple el esquema pero informa un hecho falso. | Validar contra las fuentes y reglas de negocio, incluidos existencia de entidades, confirmación de escritura, coherencia de cantidades y cálculo de la variación. JSON Schema por sí solo no garantiza estas condiciones. |
 | Cambio incompatible de contrato | Consumidores dejan de procesar eventos. | Acordar compatibilidad y responsables antes de cambiar campos; versionar el esquema y validar productor y consumidores antes de desplegar. |
+
+### Tratamiento de datos sensibles
+
+- `userId` debe ser un UUID aleatorio seudónimo asignado por el sistema de identidad; nunca utilizar nombres, correos ni IDs de cliente. La tabla que lo vincule a una persona queda fuera de telemetría, con acceso restringido y retención aprobada. Sin usuario autenticado se envía `null`.
+- `sessionId` e `interactionId` son UUID aleatorios de sesión e interacción, no derivados de datos personales. `requestId` identifica la petición o correlación técnica. Estos IDs van solo en el envelope y su acceso y conservación deben limitarse.
+- Los IDs de producto, local y proveedor deben verificarse contra catálogos autorizados y ser identificadores técnicos, no nombres ni datos de personas. El patrón del esquema no garantiza por sí solo esta propiedad.
+- Para errores y rechazos se publica exclusivamente un código permitido; no se copian mensajes, URL con parámetros, credenciales, notas, referencias ni entradas del usuario. Si no puede sanitizarse, no se emite el evento y se registra un fallo técnico sin PII.
+- Antes de producción deben aprobarse responsables, plazos de conservación, borrado y permisos. Los datos seudonimizados pueden seguir siendo personales; no se describen como anónimos.
 
 ### Exclusiones y dependencias
 
@@ -224,20 +268,32 @@ JSON Schema comprueba estructura y restricciones locales, pero no verifica la ex
 - **Semillas sugeridas por el briefing:** los 8–10 productos, tres locales y proveedores, órdenes y casos de alerta son objetivos de proyectos posteriores de captura y almacenamiento; aquí no se afirma que existan ni que se hayan ejecutado.
 - **Retención, costes y umbrales de servicio:** requieren aprobación del negocio, requisitos legales y mediciones. No se presentan cifras propuestas como si fueran compromisos o resultados medidos.
 
+Eventos considerados y descartados:
+
+| Candidato descartado | Motivo |
+|---|---|
+| `auth_password_entered` | Capturaría credenciales; para observar acceso basta el resultado controlado de autenticación. |
+| `inventory_notes_recorded` | Las notas son texto libre y pueden contener información sensible; no son necesarias para las métricas obligatorias. |
+| `customer_profile_viewed` | Involucra datos de clientes y está fuera del alcance de inventario. |
+| `navigation_scroll_changed` | Alto volumen y ninguna decisión de negocio identificada que justifique su coste. |
+| `location_inferred_from_language` | El idioma de UI no identifica el país del local y produciría datos incorrectos. |
+
 ### Estrategia de entrega y validación
 
-1. La entrega corregida deberá contener `docs/telemetry/telemetry-plan.md` y `docs/telemetry/event-schemas.json`. La reubicación y actualización del esquema quedan para la Fase 2.
+1. Entregar [`telemetry-plan.md`](telemetry-plan.md) y [`event-schemas.json`](event-schemas.json) dentro de `docs/telemetry/`. El esquema singular anterior es histórico y no forma parte de esta entrega.
 2. En la futura captura, validar el evento con Draft 2020-12 y comprobación de formatos, verificar reglas semánticas y publicar solo después de confirmar el hecho. Para rechazos, registrar el rechazo sin afirmar que hubo escritura.
 3. Para señales operativas, evaluar un flujo de eventos con outbox y procesamiento idempotente; para informes históricos, agregar por lote por local, país, semana, producto, unidad y moneda. No dar por implementados estos componentes.
 4. Antes de pasar a producción, ejecutar casos válidos para cada tipo y casos inválidos: campos obligatorios ausentes, PII o propiedades extra, país/moneda incompatible, razón de merma inválida, UUID/fecha inválidos y propiedades de otro tipo de evento.
 5. Validar además contra datos reales autorizados o semillas sintéticas que el evento corresponda al hecho fuente, que los reintentos no dupliquen resultados y que el stock y las variaciones coincidan con el dominio. No usar datos de clientes o empleados como semillas.
 6. La revisión de la PR debe confirmar fuentes y responsabilidades, autorización de acceso, política de retención, zonas horarias, umbrales y planes de observabilidad antes de cualquier implementación.
 
+Para dimensionar la solución futura, medir durante 14 días eventos por tipo y local cuando aplique, pico por minuto y bytes serializados. Con esas mediciones se estima el almacenamiento como `eventos/día × bytes/evento × días de retención × factor de réplica`; no se presenta un coste sin volumen y retención aprobados.
+
 Comprobaciones reproducibles desde la raíz del repositorio, con Python y `jsonschema` instalados:
 
 ```powershell
-python -m json.tool shared\event-schemas.json > $null
-python -c "import json; from jsonschema import Draft202012Validator; s=json.load(open(r'shared\event-schemas.json', encoding='utf-8')); Draft202012Validator.check_schema(s); print('JSON Schema válido')"
+python -m json.tool docs\telemetry\event-schemas.json > $null
+python -c "import json; from jsonschema import Draft202012Validator; s=json.load(open(r'docs\telemetry\event-schemas.json', encoding='utf-8')); Draft202012Validator.check_schema(s); print('JSON Schema valido')"
 git diff --check
 ```
 
@@ -245,14 +301,17 @@ La comprobación del esquema anterior no sustituye los casos válidos e inválid
 
 ### Checklist de evaluación para la PR
 
-- [x] Seis señales obligatorias de inventario y ocho adicionales, con hipótesis y decisión por evento.
+- [x] Seis señales obligatorias de inventario y catorce adicionales, con hipótesis y decisión por evento.
 - [x] Entidades del briefing, relaciones y distinción entre requisitos futuros y modelo actual.
 - [x] Campos mínimos de inventario, motivos de merma y correspondencia país/moneda en el contrato.
-- [x] Envelope con `sessionId`, `userId`, `requestId`, `schemaVersion` y campos comunes documentados.
+- [x] Envelope con `eventId`, `timestamp`, `sessionId`, `userId`, `requestId`, `schemaVersion`, `event_type` y `properties`.
 - [x] Riesgos, exclusiones, dependencias y separación entre diseño e implementación.
-- [x] Esquema Draft 2020-12 comprobado con ejemplos de los 14 tipos y casos inválidos representativos durante la Fase 2.
+- [x] Esquema Draft 2020-12 comprobado con ejemplos de los 20 tipos y casos inválidos representativos durante la Fase 2.
+- [x] Decisión stream/batch por evento y controles de frecuencia documentados.
 - [ ] Revalidar los dos archivos finales y revisar la PR antes de integrarla.
 - [ ] Acordar fuentes, privacidad, retención, umbrales y responsables antes de instrumentar.
+
+Para la PR final, usar el título exacto `docs: telemetry design plan`. La descripción debe indicar: **20 eventos: 6 obligatorios y 14 oportunidades**, categorías de inventario, autenticación, rendimiento, errores y navegación, y la decisión de usar stream para alertas urgentes y batch para análisis sin perder hechos de negocio.
 
 ---
 
