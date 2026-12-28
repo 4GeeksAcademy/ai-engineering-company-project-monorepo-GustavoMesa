@@ -4,7 +4,7 @@
 
 ### Objetivo y estado
 
-Este catálogo responde al briefing de telemetría proporcionado para Brasaland: 14 locales en Colombia y Florida, necesidades de inventario por local y proveedor, y análisis futuro por país y semana. La especificación actual del repositorio es [`specs/inventory-manager/spec.md`](../specs/inventory-manager/spec.md). El briefing describe órdenes y proveedores; la especificación actual modela movimientos, no esas órdenes como entidades independientes. Este plan distingue las oportunidades propuestas de la instrumentación disponible: **los eventos de esta sección aún no están implementados ni se afirma que sus datos estén disponibles**.
+Este catálogo responde al briefing de telemetría proporcionado para Brasaland: 14 locales en Colombia y Florida, necesidades de inventario por local y proveedor, y análisis futuro por país y semana. La especificación actual del repositorio es [`specs/inventory-manager/spec.md`](../../specs/inventory-manager/spec.md). El briefing describe órdenes y proveedores; la especificación actual modela movimientos, no esas órdenes como entidades independientes. Este plan distingue las oportunidades propuestas de la instrumentación disponible: **los eventos de esta sección aún no están implementados ni se afirma que sus datos estén disponibles**.
 
 El objetivo es observar compras recibidas, consumo, mermas, mínimos de stock, intentos de edición directa y cambios de precio, además de problemas de acceso y uso del sistema. El catálogo no instrumenta ventas POS ni permite calcular ventas o ticket medio a partir del inventario.
 
@@ -20,6 +20,20 @@ El objetivo es observar compras recibidas, consumo, mermas, mínimos de stock, i
 | `InventoryMovement` y `Stock` | El movimiento registra entrada, salida o merma de un producto en un local; el stock es una proyección por producto/local. | Según la especificación, `stock = entradas - salidas - mermas`; los movimientos son inmutables y no se permite stock negativo ni edición directa. |
 
 Para evitar multiplicar cantidades en órdenes con varias líneas, las seis señales de inventario se diseñan **por producto y local**: una recepción o salida con varias líneas produce una señal por línea. Conservar el identificador de línea o movimiento y, cuando exista, el identificador de orden permite contar líneas y órdenes distintas sin confundirlas. Las señales de alerta o rechazo no se suman como movimientos adicionales.
+
+### Flujo y puntos de instrumentación
+
+El briefing supone una persona autenticada; la autenticación y las órdenes son dependencias que deben verificarse o incorporarse en la implementación. El backoffice consultado muestra selección de local y producto, filtro por categoría, historial y un formulario de movimientos. La API expone el registro de movimientos y consultas de stock; este catálogo propone las señales, no afirma que ya se publiquen.
+
+1. **Acceso:** al autenticar o rechazar el acceso, observar `auth_login_succeeded` o `auth_login_failed`; una sesión vencida produce `auth_session_expired`. No capturar credenciales.
+2. **Inventario:** al abrir la pantalla, registrar `navigation_page_viewed` y `performance_page_rendered`; observar consultas y fallos con `performance_api_completed`, `error_api_occurred` y `error_stock_load_failed`.
+3. **Selección:** al filtrar categoría o consultar el historial de un producto, registrar `navigation_category_filter_applied` o `navigation_product_history_viewed`, usando únicamente dimensiones validadas.
+4. **Formulario:** al abrir o abandonar el registro, observar `navigation_movement_form_opened` y `navigation_movement_form_abandoned`. El abandono no representa una orden creada.
+5. **Validación y protección:** ante una solicitud de movimiento rechazada, registrar `error_movement_validation_failed` con código controlado; ante una edición directa rechazada, usar `direct_stock_edit_rejected` si se conocen los campos obligatorios. Ningún rechazo modifica stock.
+6. **Registro confirmado:** tras persistir una entrada, salida de consumo o merma, emitir respectivamente `inbound_order_created`, `outbound_order_created` o `stock_waste_registered` por línea de producto.
+7. **Reglas posteriores:** evaluar `stock_threshold_triggered` ante el cruce al estado bajo y `ingredient_price_variance_detected` cuando exista una referencia comparable y se supere el umbral acordado.
+
+Las señales de negocio requieren las fuentes y garantías descritas en este documento. No se debe deducir una escritura confirmada solo porque se pulsó un botón.
 
 ### Reglas comunes del catálogo
 
@@ -63,13 +77,53 @@ Las señales siguientes son oportunidades de observación; las dimensiones de lo
 | `error_ui_occurred`: un fallo recuperable de interfaz impide completar una acción. | Pantalla y código de error controlados. | **Hipótesis:** los errores de interfaz concentrados en una pantalla impiden completar tareas de inventario. | Errores por pantalla y periodo; corregir el flujo afectado. |
 | `navigation_page_viewed`: se abre una pantalla del sistema. | Identificador de pantalla predefinido, no URL libre. | **Hipótesis:** observar las pantallas visitadas permitirá identificar áreas poco utilizadas o difíciles de encontrar. | Visitas por pantalla y periodo; revisar navegación y formación. |
 
+### Oportunidades adicionales del flujo observado
+
+Estas seis oportunidades amplían el mínimo de ocho. Sus propiedades son propuestas para la Fase 2; no incluyen valores introducidos por la persona ni texto libre.
+
+| Evento y disparador | Propiedades propuestas sin PII | Hipótesis explícita | Métrica y decisión |
+|---|---|---|---|
+| `navigation_movement_form_opened`: se abre el formulario de movimientos. | Tipo de movimiento seleccionado si ya es válido; identificador seudónimo de la interacción. | **Hipótesis:** medir el inicio del formulario permitirá detectar fricción al registrar movimientos. | Formularios iniciados por tipo y periodo; comparar con los completados. |
+| `navigation_movement_form_abandoned`: se cierra un formulario iniciado sin confirmación exitosa. | Tipo de movimiento si es válido, identificador seudónimo de la interacción y causa controlada si se conoce. | **Hipótesis:** identificar abandonos revelará pasos de registro difíciles de completar. | Abandonos entre formularios iniciados; mejorar el flujo. |
+| `error_movement_validation_failed`: se rechaza una solicitud de movimiento por una validación. | Código de causa permitido y `product_id` solo si fue validado; no incluir cantidad introducida ni mensajes libres. | **Hipótesis:** agrupar rechazos por causa y producto conocido permitirá localizar errores recurrentes. | Rechazos por causa y producto conocido; mejorar validaciones y formación. |
+| `navigation_category_filter_applied`: se aplica un filtro de categoría permitido. | Categoría normalizada; sin texto libre. | **Hipótesis:** conocer los filtros utilizados permitirá adaptar el acceso al catálogo de productos. | Uso por categoría y periodo; priorizar mejoras de navegación. |
+| `navigation_product_history_viewed`: se consulta el historial de un producto válido en un local. | `product_id` y `location_id` validados. | **Hipótesis:** conocer el uso del historial mostrará si los operadores encuentran la trazabilidad disponible. | Consultas por local y periodo; mejorar acceso a la trazabilidad. |
+| `error_stock_load_failed`: falla la carga de existencias mostradas por el backoffice. | Operación y código de error controlados; `location_id` solo si es válido. | **Hipótesis:** detectar fallos de carga de stock permitirá reducir interrupciones operativas. | Fallos de carga por periodo y operación; investigar disponibilidad. |
+
 Las tasas requieren un denominador compatible y se presentan como no disponibles cuando sea cero. Los nombres de pantalla, operaciones, métodos y códigos deben proceder de listas controladas. El idioma de UI, si se incorpora después, será una dimensión independiente y nunca determinará `country`.
 
-### Alcance de las siguientes fases
+### Frase de negocio por evento
+
+1. Capturamos `inbound_order_created` porque necesitamos saber qué se recibe por producto, proveedor y local, lo que nos permite consolidar compras y negociar.
+2. Capturamos `outbound_order_created` porque necesitamos saber el ritmo de consumo por producto y local, lo que nos permite ajustar los pedidos.
+3. Capturamos `stock_waste_registered` porque necesitamos saber qué se pierde y por qué motivo, lo que nos permite priorizar acciones contra la merma.
+4. Capturamos `stock_threshold_triggered` porque necesitamos saber cuándo se cruza el mínimo, lo que nos permite ajustar la reposición.
+5. Capturamos `direct_stock_edit_rejected` porque necesitamos saber cuándo se intenta saltar la trazabilidad, lo que nos permite orientar formación y permisos.
+6. Capturamos `ingredient_price_variance_detected` porque necesitamos saber cuándo varía anormalmente un precio comparable, lo que nos permite revisar proveedores y renegociar.
+7. Capturamos `auth_login_succeeded` porque necesitamos saber cuándo se accede correctamente, lo que nos permite evaluar adopción.
+8. Capturamos `auth_login_failed` porque necesitamos saber qué fallos de acceso ocurren, lo que nos permite investigar fricción e incidentes.
+9. Capturamos `auth_session_expired` porque necesitamos saber cuándo caducan sesiones, lo que nos permite revisar su duración con seguridad.
+10. Capturamos `performance_page_rendered` porque necesitamos saber qué pantallas tardan en cargar, lo que nos permite priorizar mejoras.
+11. Capturamos `performance_api_completed` porque necesitamos saber qué operaciones de API son lentas, lo que nos permite investigarlas.
+12. Capturamos `error_api_occurred` porque necesitamos saber qué operaciones fallan, lo que nos permite priorizar correcciones.
+13. Capturamos `error_ui_occurred` porque necesitamos saber qué pantallas presentan errores, lo que nos permite corregir el flujo afectado.
+14. Capturamos `navigation_page_viewed` porque necesitamos saber qué pantallas se visitan, lo que nos permite mejorar navegación y formación.
+15. Capturamos `navigation_movement_form_opened` porque necesitamos saber cuántos registros se inician, lo que nos permite medir el uso del formulario.
+16. Capturamos `navigation_movement_form_abandoned` porque necesitamos saber cuántos registros se abandonan, lo que nos permite reducir fricción.
+17. Capturamos `error_movement_validation_failed` porque necesitamos saber qué validaciones fallan y para qué producto conocido, lo que nos permite corregir errores recurrentes.
+18. Capturamos `navigation_category_filter_applied` porque necesitamos saber qué categorías se filtran, lo que nos permite mejorar el acceso al catálogo.
+19. Capturamos `navigation_product_history_viewed` porque necesitamos saber cuándo se consulta el historial, lo que nos permite mejorar el acceso a la trazabilidad.
+20. Capturamos `error_stock_load_failed` porque necesitamos saber cuándo falla la carga de existencias, lo que nos permite investigar interrupciones.
+
+El catálogo contiene **6 eventos obligatorios y 14 oportunidades adicionales**. La correspondencia de los seis eventos nuevos con el esquema y sus propiedades se resolverá en la Fase 2. El repositorio incluye identificadores semilla que no tienen formato UUID; su compatibilidad con el contrato también requiere revisión en esa fase.
+
+### Estado de la corrección
+
+La Fase 1 está en revisión. Los apartados de las Fases 2 y 3 se conservan temporalmente como referencia y se actualizarán en sus ramas correspondientes.
 
 ## Fase 2 — Envelope y esquemas
 
-El contrato propuesto está en [`shared/event-schemas.json`](../shared/event-schemas.json), es JSON Schema Draft 2020-12 y valida un evento por documento. Incluye los 14 tipos del catálogo, seleccionados por `event_type`; rechaza campos no declarados en el envelope y en `properties`. Es un diseño, no instrumentación existente.
+**Pendiente de corrección en la siguiente fase:** el contrato anterior está en [`shared/event-schemas.json`](../../shared/event-schemas.json) y cubre los 14 tipos anteriores, no los seis nuevos. Su ubicación, nombres del envelope e identificadores deben revisarse antes de considerarlo parte de la entrega. El texto siguiente describe el diseño anterior y no constituye una Fase 2 aprobada para esta corrección.
 
 | Campo del envelope | Significado |
 |---|---|
@@ -90,6 +144,8 @@ El contrato exige los campos comunes de inventario y la correspondencia `CO`/`CO
 JSON Schema comprueba estructura y restricciones locales, pero no verifica la existencia de entidades, la correspondencia entre producto y unidad, la confirmación de transacciones, el cruce efectivo de umbral, la aritmética de la variación de precio ni la ausencia semántica de PII en un UUID. Estas comprobaciones corresponden al productor y a la validación de datos. El contrato tampoco garantiza deduplicación, entrega o autorización.
 
 ## Fase 3 — Riesgos, exclusiones y entrega
+
+**Pendiente de revisión en su fase:** las instrucciones y el checklist siguientes pertenecen a la entrega anterior y deben actualizarse después de corregir el esquema.
 
 ### Riesgos y controles
 
@@ -116,7 +172,7 @@ JSON Schema comprueba estructura y restricciones locales, pero no verifica la ex
 
 ### Estrategia de entrega y validación
 
-1. Entregar exactamente [`docs/telemetry-plan.md`](telemetry-plan.md) y [`shared/event-schemas.json`](../shared/event-schemas.json). El esquema singular anterior es histórico y no forma parte de la entrega nueva.
+1. La entrega corregida deberá contener `docs/telemetry/telemetry-plan.md` y `docs/telemetry/event-schemas.json`. La reubicación y actualización del esquema quedan para la Fase 2.
 2. En la futura captura, validar el evento con Draft 2020-12 y comprobación de formatos, verificar reglas semánticas y publicar solo después de confirmar el hecho. Para rechazos, registrar el rechazo sin afirmar que hubo escritura.
 3. Para señales operativas, evaluar un flujo de eventos con outbox y procesamiento idempotente; para informes históricos, agregar por lote por local, país, semana, producto, unidad y moneda. No dar por implementados estos componentes.
 4. Antes de pasar a producción, ejecutar casos válidos para cada tipo y casos inválidos: campos obligatorios ausentes, PII o propiedades extra, país/moneda incompatible, razón de merma inválida, UUID/fecha inválidos y propiedades de otro tipo de evento.
@@ -218,7 +274,7 @@ La política de dominio prohíbe corregir o borrar movimientos ya registrados; u
 
 ## Contrato del evento — versión 1
 
-El contrato está en [`shared/event-schema.json`](../shared/event-schema.json) y usa JSON Schema Draft 2020-12. Su `oneOf` discrimina por `event_name` y obliga a que cada tipo lleve únicamente sus propiedades válidas. El sobre común exige `event_id` estable para deduplicar reintentos, nombre y versión explícitos, timestamp de ocurrencia y productor.
+El contrato está en [`shared/event-schema.json`](../../shared/event-schema.json) y usa JSON Schema Draft 2020-12. Su `oneOf` discrimina por `event_name` y obliga a que cada tipo lleve únicamente sus propiedades válidas. El sobre común exige `event_id` estable para deduplicar reintentos, nombre y versión explícitos, timestamp de ocurrencia y productor.
 
 Para `inventory.movement_recorded`, las propiedades son IDs de movimiento, producto y local, tipo y cantidad positiva. Para `inventory.low_stock_detected`, son el movimiento que causó el cruce, producto/local, stock resultante, umbral y unidad. `occurred_at` representa el instante del hecho, no la hora de recepción. El contrato rechaza propiedades no declaradas en ambos niveles para reducir filtraciones de `unit_price`, `reference`, `notes` u otros campos.
 
