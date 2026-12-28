@@ -12,6 +12,7 @@ import psycopg2
 
 from src.inventory.router import router as inventory_router
 from src.inventory.middleware import PerformanceMiddleware, CacheMetricsMiddleware
+from services.telemetry import router as telemetry_router
 
 # Configurar logging
 logging.basicConfig(
@@ -21,6 +22,7 @@ logging.basicConfig(
 
 BOOT_TIME = time.time()
 DATABASE_URL = os.getenv("DATABASE_URL", "")
+TELEMETRY_ENDPOINT = os.getenv("TELEMETRY_ENDPOINT")
 
 app = FastAPI(
     title="Brasaland Services",
@@ -33,6 +35,7 @@ app.add_middleware(PerformanceMiddleware)
 app.add_middleware(CacheMetricsMiddleware)
 
 app.include_router(inventory_router)
+app.include_router(telemetry_router)
 
 
 def check_db() -> bool:
