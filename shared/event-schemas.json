@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Brasaland telemetry event",
+  "description": "Proposed event contract; it does not instrument or publish events.",
+  "type": "object",
+  "required": ["event_id", "event_type", "occurred_at", "producer", "sessionId", "userId", "requestId", "schemaVersion", "properties"],
+  "properties": {
+    "event_id": { "$ref": "#/$defs/id", "description": "Stable event ID, retained on delivery retries." },
+    "event_type": { "type": "string" },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|\\+00:00)$",
+      "description": "UTC time when the event occurred."
+    },
+    "producer": { "enum": ["inventory-api", "backoffice", "web"] },
+    "sessionId": {
+      "description": "Pseudonymous session ID; null if there is no session.",
+      "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+    },
+    "userId": {
+      "description": "Pseudonymous user ID; null if there is no authenticated user.",
+      "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+    },
+    "requestId": { "$ref": "#/$defs/id", "description": "Request or generated correlation ID." },
+    "schemaVersion": { "const": "1.0.0" },
+    "properties": { "type": "object" }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    { "properties": { "event_type": { "const": "inbound_order_created" }, "properties": { "$ref": "#/$defs/inbound" } } },
+    { "properties": { "event_type": { "const": "outbound_order_created" }, "properties": { "$ref": "#/$defs/outbound" } } },
+    { "properties": { "event_type": { "const": "stock_waste_registered" }, "properties": { "$ref": "#/$defs/waste" } } },
+    { "properties": { "event_type": { "const": "stock_threshold_triggered" }, "properties": { "$ref": "#/$defs/threshold" } } },
+    { "properties": { "event_type": { "const": "direct_stock_edit_rejected" }, "properties": { "$ref": "#/$defs/directEdit" } } },
+    { "properties": { "event_type": { "const": "ingredient_price_variance_detected" }, "properties": { "$ref": "#/$defs/priceVariance" } } },
+    { "properties": { "event_type": { "const": "auth_login_succeeded" }, "properties": { "$ref": "#/$defs/loginSucceeded" } } },
+    { "properties": { "event_type": { "const": "auth_login_failed" }, "properties": { "$ref": "#/$defs/loginFailed" } } },
+    { "properties": { "event_type": { "const": "auth_session_expired" }, "properties": { "$ref": "#/$defs/sessionExpired" } } },
+    { "properties": { "event_type": { "const": "performance_page_rendered" }, "properties": { "$ref": "#/$defs/pageRendered" } } },
+    { "properties": { "event_type": { "const": "performance_api_completed" }, "properties": { "$ref": "#/$defs/apiCompleted" } } },
+    { "properties": { "event_type": { "const": "error_api_occurred" }, "properties": { "$ref": "#/$defs/apiError" } } },
+    { "properties": { "event_type": { "const": "error_ui_occurred" }, "properties": { "$ref": "#/$defs/uiError" } } },
+    { "properties": { "event_type": { "const": "navigation_page_viewed" }, "properties": { "$ref": "#/$defs/pageViewed" } } }
+  ],
+  "$defs": {
+    "id": { "type": "string", "format": "uuid" },
+    "screen": { "enum": ["login", "inventory_products", "inventory_stock", "inventory_movements"] },
+    "operation": { "enum": ["inventory_products", "inventory_locations", "inventory_stock", "inventory_movements"] },
+    "duration": { "type": "number", "minimum": 0, "description": "Duration in milliseconds." },
+    "inventoryCommon": {
+      "type": "object",
+      "required": ["location_id", "country", "product_id", "product_category", "quantity", "unit", "currency"],
+      "properties": {
+        "location_id": { "$ref": "#/$defs/id" },
+        "country": { "enum": ["CO", "US"] },
+        "product_id": { "$ref": "#/$defs/id" },
+        "product_category": { "enum": ["CARNE", "BEBIDA", "LACTEO", "VEGETAL", "OTRO"] },
+        "quantity": { "type": "number" },
+        "unit": { "enum": ["kg", "g", "L", "mL", "unidad"] },
+        "currency": { "enum": ["COP", "USD"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "country": { "const": "CO" } }, "required": ["country"] }, "then": { "properties": { "currency": { "const": "COP" } } } },
+        { "if": { "properties": { "country": { "const": "US" } }, "required": ["country"] }, "then": { "properties": { "currency": { "const": "USD" } } } }
+      ]
+    },
+    "inbound": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "supplier_id", "unit_price"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id" },
+            "order_id": { "$ref": "#/$defs/id" },
+            "line_id": { "$ref": "#/$defs/id" },
+            "supplier_id": { "$ref": "#/$defs/id" },
+            "unit_price": { "type": "number", "minimum": 0 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "outbound": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id" },
+            "order_id": { "$ref": "#/$defs/id" },
+            "line_id": { "$ref": "#/$defs/id" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "waste": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "reason"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id" },
+            "order_id": { "$ref": "#/$defs/id" },
+            "line_id": { "$ref": "#/$defs/id" },
+            "reason": { "enum": ["expired", "kitchen_error", "theft_suspected"] }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "threshold": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["trigger_movement_id", "threshold"],
+          "properties": {
+            "quantity": { "minimum": 0, "description": "Resulting stock after the movement." },
+            "trigger_movement_id": { "$ref": "#/$defs/id" },
+            "threshold": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "directEdit": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["rejection_code"],
+          "properties": { "rejection_code": { "const": "direct_edit_forbidden" } }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "priceVariance": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "supplier_id", "unit_price", "reference_unit_price", "variance_percent", "threshold_percent"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id" },
+            "order_id": { "$ref": "#/$defs/id" },
+            "line_id": { "$ref": "#/$defs/id" },
+            "supplier_id": { "$ref": "#/$defs/id" },
+            "unit_price": { "type": "number", "minimum": 0 },
+            "reference_unit_price": { "type": "number", "exclusiveMinimum": 0 },
+            "variance_percent": { "type": "number" },
+            "threshold_percent": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "loginSucceeded": {
+      "type": "object",
+      "required": ["auth_method"],
+      "properties": { "auth_method": { "enum": ["password", "sso"] } },
+      "additionalProperties": false
+    },
+    "loginFailed": {
+      "type": "object",
+      "required": ["auth_method", "failure_code"],
+      "properties": {
+        "auth_method": { "enum": ["password", "sso"] },
+        "failure_code": { "enum": ["invalid_credentials", "account_locked", "provider_unavailable"] }
+      },
+      "additionalProperties": false
+    },
+    "sessionExpired": {
+      "type": "object",
+      "required": ["expiration_code"],
+      "properties": { "expiration_code": { "enum": ["idle_timeout", "absolute_timeout"] } },
+      "additionalProperties": false
+    },
+    "pageRendered": {
+      "type": "object",
+      "required": ["screen", "duration_ms"],
+      "properties": { "screen": { "$ref": "#/$defs/screen" }, "duration_ms": { "$ref": "#/$defs/duration" } },
+      "additionalProperties": false
+    },
+    "apiCompleted": {
+      "type": "object",
+      "required": ["operation", "duration_ms", "status_class"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/operation" },
+        "duration_ms": { "$ref": "#/$defs/duration" },
+        "status_class": { "enum": ["2xx", "3xx", "4xx", "5xx"] }
+      },
+      "additionalProperties": false
+    },
+    "apiError": {
+      "type": "object",
+      "required": ["operation", "status_class", "error_code"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/operation" },
+        "status_class": { "enum": ["4xx", "5xx"] },
+        "error_code": { "enum": ["validation_failed", "unauthorized", "forbidden", "not_found", "conflict", "internal_error", "service_unavailable"] }
+      },
+      "additionalProperties": false
+    },
+    "uiError": {
+      "type": "object",
+      "required": ["screen", "error_code"],
+      "properties": {
+        "screen": { "$ref": "#/$defs/screen" },
+        "error_code": { "enum": ["request_failed", "validation_failed", "render_failed"] }
+      },
+      "additionalProperties": false
+    },
+    "pageViewed": {
+      "type": "object",
+      "required": ["screen"],
+      "properties": { "screen": { "$ref": "#/$defs/screen" } },
+      "additionalProperties": false
+    }
+  }
+}

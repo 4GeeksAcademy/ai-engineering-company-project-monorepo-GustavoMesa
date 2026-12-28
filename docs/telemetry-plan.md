@@ -67,7 +67,29 @@ Las tasas requieren un denominador compatible y se presentan como no disponibles
 
 ### Alcance de las siguientes fases
 
-La Fase 2 definirá y validará el envelope y el archivo `event-schemas.json`; la Fase 3 abordará riesgos, exclusiones, entrega y revisión final. Su contenido aún no está aprobado.
+## Fase 2 — Envelope y esquemas
+
+El contrato propuesto está en [`shared/event-schemas.json`](../shared/event-schemas.json), es JSON Schema Draft 2020-12 y valida un evento por documento. Incluye los 14 tipos del catálogo, seleccionados por `event_type`; rechaza campos no declarados en el envelope y en `properties`. Es un diseño, no instrumentación existente.
+
+| Campo del envelope | Significado |
+|---|---|
+| `event_id` | UUID estable del hecho para deduplicar reintentos. |
+| `event_type` | Nombre de uno de los 14 eventos de la Fase 1. |
+| `occurred_at` | Fecha y hora del hecho en RFC 3339 UTC. |
+| `producer` | Productor de una lista controlada. |
+| `sessionId` | UUID seudónimo de sesión; `null` si no existe sesión. |
+| `userId` | UUID seudónimo; `null` si no hay usuario autenticado. No usar nombres, correos ni identificadores directamente identificables. |
+| `requestId` | UUID de correlación de la petición o generado para un proceso sin petición. |
+| `schemaVersion` | Versión del contrato: `1.0.0`. |
+| `properties` | Datos permitidos para el evento concreto, sin PII. |
+
+Todos los campos del envelope son obligatorios; `null` solo está permitido en `sessionId` y `userId` en las situaciones descritas. Los IDs seudónimos requieren controles de acceso y no son anónimos por definición. El validador debe activar la comprobación de formatos UUID y fecha/hora; no todos los validadores JSON Schema la aplican por defecto.
+
+El contrato exige los campos comunes de inventario y la correspondencia `CO`/`COP` y `US`/`USD`, sin conversión. El campo `reason` solo se admite en la merma. Los identificadores de movimiento permiten correlacionar el hecho; los de orden y línea son opcionales hasta que exista su modelo. La entrada y la variación de precio necesitan proveedor y precio, que aún deben integrarse. Categorías, unidades y códigos técnicos son listas controladas propuestas y deben acordarse con sus fuentes antes de instrumentar; no se debe inventar un valor permitido para pasar la validación.
+
+JSON Schema comprueba estructura y restricciones locales, pero no verifica la existencia de entidades, la correspondencia entre producto y unidad, la confirmación de transacciones, el cruce efectivo de umbral, la aritmética de la variación de precio ni la ausencia semántica de PII en un UUID. Estas comprobaciones corresponden al productor y a la validación de datos. El contrato tampoco garantiza deduplicación, entrega o autorización.
+
+La Fase 3 abordará riesgos, exclusiones, entrega y revisión final; su contenido aún no está aprobado.
 
 ---
 
