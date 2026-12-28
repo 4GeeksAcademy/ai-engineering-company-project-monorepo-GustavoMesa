@@ -41,6 +41,7 @@ Las señales de negocio requieren las fuentes y garantías descritas en este doc
 - `quantity` y `unit` describen la magnitud indicada en cada fila; no sumar cantidades de productos o unidades incompatibles. Las cifras monetarias se agregan por moneda, sin mezclar COP con USD.
 - Para mermas, `reason` es uno de `expired`, `kitchen_error` o `theft_suspected`. Una salida de consumo no debe inventar una razón de merma. `stock_waste_registered` representa la merma; no se cuenta también como consumo en `outbound_order_created`.
 - Los valores obligatorios deben proceder de datos validados del local, producto y operación. Si falta alguno, no fabricar valores ni emitir un evento incompleto: registrar un fallo técnico sin PII y resolver la carencia de datos antes de habilitar la señal.
+- Toda entrada, salida de consumo o merma debe asociarse a un usuario autenticado mediante un `userId` seudónimo no nulo en el envelope. Antes de autorizar una escritura, el productor debe comprobar esa asociación; sin usuario trazable se rechaza la operación y no se emite un hecho de movimiento exitoso.
 - `properties` solo admite valores estructurados necesarios: nunca nombres de empleados, correos, datos de clientes, credenciales, texto libre ni URL con parámetros. La correlación de sesión, usuario y petición se diseñará en el envelope de la Fase 2, con identificadores seudónimos y controles de acceso.
 - Las señales de escritura se generan tras confirmar el hecho; los rechazos se registran cuando se rechaza la solicitud, sin afirmar que hubo movimiento. Los reintentos no deben duplicar hechos.
 - Las hipótesis siguientes son propuestas a validar, no resultados medidos. Las dimensiones de local y país permiten agregación semanal; la zona horaria del local debe definirse para determinar la semana de negocio.
@@ -56,11 +57,15 @@ Cada fila incluye los campos comunes anteriores. Los campos adicionales son nece
 | `stock_waste_registered`: línea de merma confirmada. | Cantidad perdida; `reason` de la lista permitida e ID de orden/línea o movimiento. | **Hipótesis:** identificar cantidad y motivo de merma por local permitirá priorizar acciones de reducción de pérdidas. | Merma por producto/local/motivo/unidad/semana; priorizar auditorías y formación. |
 | `stock_threshold_triggered`: el stock cruza de igual o superior a inferior al mínimo aplicable tras un movimiento confirmado. | Stock resultante como `quantity`; umbral, unidad e ID del movimiento causante. | **Hipótesis:** medir los cruces a stock bajo revelará productos y locales con reabastecimiento insuficiente. | Cruces únicos por producto/local/semana; revisar mínimos y frecuencia de reposición. |
 | `direct_stock_edit_rejected`: intento identificado de edición directa de stock rechazado por la política. | Cantidad solicitada; código de rechazo estructurado. Emitir solo si producto, local, unidad y cantidad solicitada pueden validarse; si no, contabilizar aparte el rechazo técnico sin fabricar dimensiones. | **Hipótesis:** los intentos rechazados identificarán necesidades de formación o revisión de permisos por local. | Rechazos por local/producto/semana; orientar capacitación y controles. |
-| `ingredient_price_variance_detected`: precio unitario confirmado de entrada supera el umbral de variación frente a la referencia histórica comparable. | Cantidad recibida; `supplier_id`, ID de línea, precio actual, precio de referencia, variación porcentual y umbral. | **Hipótesis:** detectar variaciones anómalas por producto y proveedor permitirá renegociar antes de que aumente el gasto. | Alertas y variación por producto/proveedor/local/semana y moneda; revisar precios y proveedores. |
+| `ingredient_price_variance_detected`: variación absoluta del precio unitario confirmado de entrada superior al umbral respecto a la referencia histórica comparable. | Cantidad recibida; `supplier_id`, IDs de movimientos actual y de referencia, ID de línea si existe, precio actual, precio de referencia, variación porcentual y umbral. | **Hipótesis:** detectar variaciones anómalas por producto y proveedor permitirá renegociar antes de que aumente el gasto. | Alertas y variación por producto/proveedor/local/semana y moneda; revisar precios y proveedores. |
 
 El mínimo existente se define por producto; un mínimo específico por local, como plantea el briefing, requiere extensión y validación de dominio. Hasta entonces se utilizaría el mínimo existente como referencia, sin presentarlo como configuración por local ya disponible. El cruce se produce una sola vez al pasar a estado bajo; una recuperación seguida de otro cruce origina una nueva alerta.
 
-Para la variación de precio, comparar solo el mismo producto, proveedor, unidad y moneda. Un umbral superior al 10 % es un ejemplo pendiente de aprobación; definir si cubre subidas, bajadas o ambas antes de implementar. La referencia histórica, su ventana y el tratamiento de precios cero o ausentes requieren definición: no calcular ni emitir la alerta si no existe referencia válida. No comparar mercados mediante conversión de moneda.
+Para la variación de precio, la referencia es la **última entrada confirmada anterior** del mismo producto, proveedor, local, unidad y moneda disponible al evaluar; no se establece una ventana temporal. Ordenar por fecha de confirmación UTC ascendente y, en caso de empate, por `movement_id` lexicográfico ascendente; elegir la entrada inmediatamente anterior a la actual, que queda excluida.
+
+Si la entrada anterior no existe o su precio falta, es negativo o es cero, no emitir la alerta ni sustituirla por un precio inventado: incrementar un contador técnico de referencia no disponible, sin PII. Un precio actual válido puede ser cero; un precio actual ausente o negativo impide evaluar la variación.
+
+Calcular `variance_percent = (unit_price - reference_unit_price) / reference_unit_price × 100` con precisión decimal, sin redondear antes de comparar. Emitir `ingredient_price_variance_detected` cuando `abs(variance_percent) > 10`; se observan tanto subidas como bajadas. Exactamente un 10 % no dispara la alerta. Ejemplos con referencia 100 en la misma moneda y unidad: 110 no alerta; 110,01 y 89,99 sí alertan. Incluir `reference_movement_id` y el precio de referencia utilizados para permitir su auditoría; las entradas posteriores con fechas anteriores no modifican eventos ya emitidos. No convertir monedas. La comprobación matemática y la búsqueda de referencia corresponden al productor, no a JSON Schema.
 
 ### Ocho señales adicionales
 
@@ -132,13 +137,15 @@ El contrato propuesto está en [`event-schemas.json`](event-schemas.json), junto
 | `timestamp` | Fecha y hora del hecho en RFC 3339 UTC, compatible con ISO 8601. |
 | `producer` | Productor de una lista controlada. |
 | `sessionId` | UUID seudónimo de sesión; `null` si no existe sesión. |
-| `userId` | UUID seudónimo; `null` si no hay usuario autenticado. No usar nombres, correos ni identificadores directamente identificables. |
+| `userId` | UUID seudónimo; obligatorio y no nulo para entradas, salidas y mermas. En otros eventos admite `null` si no hay usuario autenticado. Nunca usar nombres, correos ni identificadores directamente identificables. |
 | `requestId` | UUID de correlación de la petición o generado para un proceso sin petición. |
 | `interactionId` | UUID aleatorio de una interacción de formulario; obligatorio para apertura y abandono, opcional en otros eventos. |
-| `schemaVersion` | Versión del contrato: `1.0.0`. |
+| `schemaVersion` | Versión del contrato: `2.0.0`. |
 | `properties` | Datos permitidos para el evento concreto, sin PII. |
 
-Todos los campos del envelope son obligatorios salvo `interactionId`, que es obligatorio para los dos eventos de formulario. `null` solo está permitido en `sessionId` y `userId` en las situaciones descritas. Los IDs seudónimos requieren controles de acceso y no son anónimos por definición. El validador debe activar la comprobación de formatos UUID y fecha/hora; no todos los validadores JSON Schema la aplican por defecto.
+Todos los campos del envelope son obligatorios salvo `interactionId`, que es obligatorio para los dos eventos de formulario. `sessionId` admite `null` si no existe sesión. `userId` admite `null` solo en eventos distintos de `inbound_order_created`, `outbound_order_created` y `stock_waste_registered`, cuando no hay usuario autenticado. Los IDs seudónimos requieren controles de acceso y no son anónimos por definición. El validador debe activar la comprobación de formatos UUID y fecha/hora; no todos los validadores JSON Schema la aplican por defecto.
+
+La versión `2.0.0` sustituye al diseño `1.0.0` porque restringe `userId` y exige la referencia del movimiento y el umbral del 10 % en la variación de precio. El esquema actual solo valida `2.0.0`; antes de instrumentar, productores y consumidores deben actualizarse de manera coordinada. La versión anterior queda disponible en el historial Git.
 
 El contrato exige los campos comunes de inventario y la correspondencia `CO`/`COP` y `US`/`USD`, sin conversión. `reason` solo se admite en la merma. Los IDs de producto y local aceptan identificadores de catálogo como `p1` y `loc-mia-01`, además de UUID; los movimientos usan UUID. El productor debe validar cada ID contra su catálogo: la expresión sintáctica no demuestra que exista ni que esté libre de datos personales. Los IDs de orden y línea son opcionales hasta que exista su modelo. La entrada y la variación de precio necesitan proveedor y precio, que aún deben integrarse.
 
@@ -151,7 +158,7 @@ En las siguientes tablas, **O** significa obligatoria y **P** opcional. Los cód
 | Propiedad | Tipo | Descripción |
 |---|---|---|
 | `location_id`, `product_id`, `supplier_id` | cadena de ID de catálogo | Identificador validado de local, producto o proveedor. |
-| `movement_id`, `trigger_movement_id` | UUID | Movimiento confirmado o movimiento causante del cruce. |
+| `movement_id`, `trigger_movement_id`, `reference_movement_id` | UUID | Movimiento confirmado, causante del cruce o entrada anterior usada como referencia. |
 | `order_id`, `line_id` | cadena de ID de catálogo | Orden y línea cuando existan. |
 | `country`, `currency` | enumeración | País del local y su moneda original; solo `CO`/`COP` o `US`/`USD`. |
 | `product_category`, `category` | enumeración | Categoría normalizada; el filtro también admite `TODAS`. |
@@ -177,7 +184,7 @@ El grupo común de inventario **I** contiene `location_id`, `country`, `product_
 | `stock_waste_registered` | I, `movement_id`, `reason` | `order_id`, `line_id` |
 | `stock_threshold_triggered` | I, `trigger_movement_id`, `threshold` | — |
 | `direct_stock_edit_rejected` | I, `rejection_code` | — |
-| `ingredient_price_variance_detected` | I, `movement_id`, `supplier_id`, `unit_price`, `reference_unit_price`, `variance_percent`, `threshold_percent` | `order_id`, `line_id` |
+| `ingredient_price_variance_detected` | I, `movement_id`, `reference_movement_id`, `supplier_id`, `unit_price`, `reference_unit_price`, `variance_percent`, `threshold_percent` | `order_id`, `line_id` |
 | `auth_login_succeeded` | `auth_method` | — |
 | `auth_login_failed` | `auth_method`, `failure_code` | — |
 | `auth_session_expired` | `expiration_code` | — |
@@ -245,14 +252,14 @@ Esta fase define el modo de entrega de cada evento, los controles de frecuencia 
 | Datos obligatorios inexistentes o incompletos | Eventos inventados o cobertura sesgada. | Identificar las fuentes de proveedor, precio, motivo, usuario y orden antes de instrumentar. No publicar eventos incompletos ni fabricar valores; registrar el fallo técnico sin PII y medir su frecuencia. |
 | COP y USD o unidades mezcladas | Agregados financieros o cantidades incorrectas. | Validar `CO`/`COP` y `US`/`USD`; agrupar por moneda y por producto/unidad. No convertir moneda en telemetría ni inferir país a partir del idioma. |
 | Duplicados o pérdida entre escritura y publicación | Totales incorrectos o hechos ausentes. | Diseñar un outbox transaccional, reintentos y deduplicación por `eventId` estable; conciliar periódicamente eventos frente a movimientos. Son controles propuestos, no infraestructura ya implementada. |
-| Alertas engañosas de stock o precio | Reposición o renegociación innecesarias. | Verificar el cruce real del mínimo y usar una referencia histórica comparable por producto/proveedor/unidad/moneda. Acordar ventana, dirección y umbral del precio antes de activar la señal. |
+| Alertas engañosas de stock o precio | Reposición o renegociación innecesarias. | Verificar el cruce real del mínimo y aplicar la referencia anterior y el umbral del 10 % definidos en la Fase 1, por producto/proveedor/local/unidad/moneda. |
 | Fechas o cobertura incompletas | Semanas y comparaciones por local incorrectas. | Registrar el instante en UTC y mantener una zona horaria IANA validada por local para calcular la semana de negocio. Medir cobertura y retraso antes de presentar reportes como completos. |
 | Contrato válido pero semánticamente incorrecto | Un productor cumple el esquema pero informa un hecho falso. | Validar contra las fuentes y reglas de negocio, incluidos existencia de entidades, confirmación de escritura, coherencia de cantidades y cálculo de la variación. JSON Schema por sí solo no garantiza estas condiciones. |
 | Cambio incompatible de contrato | Consumidores dejan de procesar eventos. | Acordar compatibilidad y responsables antes de cambiar campos; versionar el esquema y validar productor y consumidores antes de desplegar. |
 
 ### Tratamiento de datos sensibles
 
-- `userId` debe ser un UUID aleatorio seudónimo asignado por el sistema de identidad; nunca utilizar nombres, correos ni IDs de cliente. La tabla que lo vincule a una persona queda fuera de telemetría, con acceso restringido y retención aprobada. Sin usuario autenticado se envía `null`.
+- `userId` debe ser un UUID aleatorio seudónimo asignado por el sistema de identidad; nunca utilizar nombres, correos ni IDs de cliente. La tabla que lo vincule a una persona queda fuera de telemetría, con acceso restringido y retención aprobada. En entradas, salidas y mermas no se admite `null`; en otros eventos se permite si no hay usuario autenticado.
 - `sessionId` e `interactionId` son UUID aleatorios de sesión e interacción, no derivados de datos personales. `requestId` identifica la petición o correlación técnica. Estos IDs van solo en el envelope y su acceso y conservación deben limitarse.
 - Los IDs de producto, local y proveedor deben verificarse contra catálogos autorizados y ser identificadores técnicos, no nombres ni datos de personas. El patrón del esquema no garantiza por sí solo esta propiedad.
 - Para errores y rechazos se publica exclusivamente un código permitido; no se copian mensajes, URL con parámetros, credenciales, notas, referencias ni entradas del usuario. Si no puede sanitizarse, no se emite el evento y se registra un fallo técnico sin PII.
