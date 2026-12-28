@@ -1,5 +1,80 @@
 # Plan de telemetría — Brasaland Digital
 
+## Fase 1 — Catálogo y estrategia
+
+### Objetivo y estado
+
+Este catálogo responde al briefing de telemetría proporcionado para Brasaland: 14 locales en Colombia y Florida, necesidades de inventario por local y proveedor, y análisis futuro por país y semana. La especificación actual del repositorio es [`specs/inventory-manager/spec.md`](../specs/inventory-manager/spec.md). El briefing describe órdenes y proveedores; la especificación actual modela movimientos, no esas órdenes como entidades independientes. Este plan distingue las oportunidades propuestas de la instrumentación disponible: **los eventos de esta sección aún no están implementados ni se afirma que sus datos estén disponibles**.
+
+El objetivo es observar compras recibidas, consumo, mermas, mínimos de stock, intentos de edición directa y cambios de precio, además de problemas de acceso y uso del sistema. El catálogo no instrumenta ventas POS ni permite calcular ventas o ticket medio a partir del inventario.
+
+### Entidades y fuentes
+
+| Entidad | Significado y relaciones | Estado y uso propuesto |
+|---|---|---|
+| `Product` | Ingrediente o insumo con ID, categoría y unidad de medida. Un producto puede aparecer en muchas líneas de órdenes y movimientos. | Existe en la especificación; usar `product_id`, `product_category` y `unit` normalizados. La correspondencia entre categorías del briefing y del catálogo actual requiere validación. |
+| `InboundOrder` | Recepción de mercancía para un local, asociada a un proveedor y una o varias líneas de producto. | Entidad del briefing; el modelo actual registra movimientos `ENTRADA`. Se necesita una relación verificable entre orden, línea y movimiento antes de afirmar que existe una orden instrumentada. |
+| `OutboundOrder` | Consumo o merma de uno o varios productos en un local. | Entidad del briefing; el modelo actual registra movimientos `SALIDA` o `MERMA`. Una línea de consumo y una línea de merma se observan por separado. |
+| `location` | Uno de los 14 locales; tiene ID, país y ciudad. Se relaciona con órdenes y movimientos. | Existe como `Location`; usar `location_id` y `country` del catálogo del local, no del idioma de la interfaz. |
+| `supplier` | Proveedor que suministra productos en un mercado; puede participar en varias entradas. | Entidad del briefing; requiere catálogo y relación con cada entrada. Usar `supplier_id`, no nombre ni datos de contacto. |
+| `InventoryMovement` y `Stock` | El movimiento registra entrada, salida o merma de un producto en un local; el stock es una proyección por producto/local. | Según la especificación, `stock = entradas - salidas - mermas`; los movimientos son inmutables y no se permite stock negativo ni edición directa. |
+
+Para evitar multiplicar cantidades en órdenes con varias líneas, las seis señales de inventario se diseñan **por producto y local**: una recepción o salida con varias líneas produce una señal por línea. Conservar el identificador de línea o movimiento y, cuando exista, el identificador de orden permite contar líneas y órdenes distintas sin confundirlas. Las señales de alerta o rechazo no se suman como movimientos adicionales.
+
+### Reglas comunes del catálogo
+
+- Toda señal de inventario requiere en `properties` `location_id`, `country`, `product_id`, `product_category`, `quantity`, `unit` y `currency`. `country` es `CO` o `US`; la moneda del local es respectivamente `COP` o `USD`. No se convierten monedas en telemetría.
+- `quantity` y `unit` describen la magnitud indicada en cada fila; no sumar cantidades de productos o unidades incompatibles. Las cifras monetarias se agregan por moneda, sin mezclar COP con USD.
+- Para mermas, `reason` es uno de `expired`, `kitchen_error` o `theft_suspected`. Una salida de consumo no debe inventar una razón de merma. `stock_waste_registered` representa la merma; no se cuenta también como consumo en `outbound_order_created`.
+- Los valores obligatorios deben proceder de datos validados del local, producto y operación. Si falta alguno, no fabricar valores ni emitir un evento incompleto: registrar un fallo técnico sin PII y resolver la carencia de datos antes de habilitar la señal.
+- `properties` solo admite valores estructurados necesarios: nunca nombres de empleados, correos, datos de clientes, credenciales, texto libre ni URL con parámetros. La correlación de sesión, usuario y petición se diseñará en el envelope de la Fase 2, con identificadores seudónimos y controles de acceso.
+- Las señales de escritura se generan tras confirmar el hecho; los rechazos se registran cuando se rechaza la solicitud, sin afirmar que hubo movimiento. Los reintentos no deben duplicar hechos.
+- Las hipótesis siguientes son propuestas a validar, no resultados medidos. Las dimensiones de local y país permiten agregación semanal; la zona horaria del local debe definirse para determinar la semana de negocio.
+
+### Seis señales obligatorias de inventario
+
+Cada fila incluye los campos comunes anteriores. Los campos adicionales son necesidades de información para el futuro contrato, no una afirmación de que ya existan en la aplicación.
+
+| Evento y disparador | `quantity` y datos adicionales propuestos | Hipótesis explícita | Métrica y decisión |
+|---|---|---|---|
+| `inbound_order_created`: línea recibida y confirmada de una entrada. | Cantidad recibida de la línea; `supplier_id`, ID de orden/línea y precio unitario en la moneda original. | **Hipótesis:** conocer las compras por producto, proveedor y local permitirá detectar oportunidades de consolidación. | Cantidad y gasto por proveedor/local/producto/semana y moneda; negociar compras y precios. |
+| `outbound_order_created`: línea confirmada de consumo para preparación, sin incluir mermas. | Cantidad consumida; ID de orden/línea o movimiento. | **Hipótesis:** conocer el ritmo de consumo por producto y local mejorará las sugerencias de reabastecimiento. | Cantidad consumida por producto/local/unidad/semana; ajustar pedidos. |
+| `stock_waste_registered`: línea de merma confirmada. | Cantidad perdida; `reason` de la lista permitida e ID de orden/línea o movimiento. | **Hipótesis:** identificar cantidad y motivo de merma por local permitirá priorizar acciones de reducción de pérdidas. | Merma por producto/local/motivo/unidad/semana; priorizar auditorías y formación. |
+| `stock_threshold_triggered`: el stock cruza de igual o superior a inferior al mínimo aplicable tras un movimiento confirmado. | Stock resultante como `quantity`; umbral, unidad e ID del movimiento causante. | **Hipótesis:** medir los cruces a stock bajo revelará productos y locales con reabastecimiento insuficiente. | Cruces únicos por producto/local/semana; revisar mínimos y frecuencia de reposición. |
+| `direct_stock_edit_rejected`: intento identificado de edición directa de stock rechazado por la política. | Cantidad solicitada; código de rechazo estructurado. Emitir solo si producto, local, unidad y cantidad solicitada pueden validarse; si no, contabilizar aparte el rechazo técnico sin fabricar dimensiones. | **Hipótesis:** los intentos rechazados identificarán necesidades de formación o revisión de permisos por local. | Rechazos por local/producto/semana; orientar capacitación y controles. |
+| `ingredient_price_variance_detected`: precio unitario confirmado de entrada supera el umbral de variación frente a la referencia histórica comparable. | Cantidad recibida; `supplier_id`, ID de línea, precio actual, precio de referencia, variación porcentual y umbral. | **Hipótesis:** detectar variaciones anómalas por producto y proveedor permitirá renegociar antes de que aumente el gasto. | Alertas y variación por producto/proveedor/local/semana y moneda; revisar precios y proveedores. |
+
+El mínimo existente se define por producto; un mínimo específico por local, como plantea el briefing, requiere extensión y validación de dominio. Hasta entonces se utilizaría el mínimo existente como referencia, sin presentarlo como configuración por local ya disponible. El cruce se produce una sola vez al pasar a estado bajo; una recuperación seguida de otro cruce origina una nueva alerta.
+
+Para la variación de precio, comparar solo el mismo producto, proveedor, unidad y moneda. Un umbral superior al 10 % es un ejemplo pendiente de aprobación; definir si cubre subidas, bajadas o ambas antes de implementar. La referencia histórica, su ventana y el tratamiento de precios cero o ausentes requieren definición: no calcular ni emitir la alerta si no existe referencia válida. No comparar mercados mediante conversión de moneda.
+
+### Ocho señales adicionales
+
+Las señales siguientes son oportunidades de observación; las dimensiones de local solo se usarán cuando estén verificadas y sean pertinentes. No incorporar datos personales ni texto libre a `properties`.
+
+| Evento y disparador | Propiedades propuestas sin PII | Hipótesis explícita | Métrica y decisión |
+|---|---|---|---|
+| `auth_login_succeeded`: autenticación completada. | Método de autenticación y resultado controlados. | **Hipótesis:** medir accesos exitosos permitirá conocer la adopción del sistema. | Accesos por periodo y método; orientar soporte de adopción. |
+| `auth_login_failed`: intento de autenticación rechazado. | Método y código de causa controlado, sin identificador introducido. | **Hipótesis:** concentraciones de fallos de acceso revelarán obstáculos de autenticación. | Fallos por periodo y causa; investigar fricción o incidentes. |
+| `auth_session_expired`: una sesión caduca y se requiere autenticación. | Causa controlada de expiración. | **Hipótesis:** expiraciones frecuentes durante el trabajo indicarán fricción en la duración de sesión. | Expiraciones por periodo; revisar tiempos de sesión con seguridad. |
+| `performance_page_rendered`: una pantalla termina de cargar. | Pantalla de catálogo y duración en milisegundos. | **Hipótesis:** identificar pantallas lentas permitirá priorizar mejoras de rendimiento. | p95 de duración por pantalla; optimizar las más lentas. |
+| `performance_api_completed`: termina una llamada a una operación de API. | Operación de catálogo, duración en milisegundos y clase de estado HTTP. | **Hipótesis:** las operaciones con mayor latencia contribuyen a retrasos operativos. | p95 por operación y periodo; priorizar investigación. |
+| `error_api_occurred`: una operación de API falla. | Operación de catálogo, clase de estado HTTP y código de error controlado. | **Hipótesis:** agrupar errores por operación permitirá detectar las funciones menos fiables. | Tasa de error por operación y periodo; priorizar correcciones. |
+| `error_ui_occurred`: un fallo recuperable de interfaz impide completar una acción. | Pantalla y código de error controlados. | **Hipótesis:** los errores de interfaz concentrados en una pantalla impiden completar tareas de inventario. | Errores por pantalla y periodo; corregir el flujo afectado. |
+| `navigation_page_viewed`: se abre una pantalla del sistema. | Identificador de pantalla predefinido, no URL libre. | **Hipótesis:** observar las pantallas visitadas permitirá identificar áreas poco utilizadas o difíciles de encontrar. | Visitas por pantalla y periodo; revisar navegación y formación. |
+
+Las tasas requieren un denominador compatible y se presentan como no disponibles cuando sea cero. Los nombres de pantalla, operaciones, métodos y códigos deben proceder de listas controladas. El idioma de UI, si se incorpora después, será una dimensión independiente y nunca determinará `country`.
+
+### Alcance de las siguientes fases
+
+La Fase 2 definirá y validará el envelope y el archivo `event-schemas.json`; la Fase 3 abordará riesgos, exclusiones, entrega y revisión final. Su contenido aún no está aprobado.
+
+---
+
+## Material histórico anterior al briefing de telemetría
+
+El contenido siguiente se conserva como referencia del trabajo previo. Su taxonomía de dos eventos, contrato, rutas de entrega, estrategia de rama y demás decisiones **no son el catálogo vigente ni constituyen la entrega aprobada de las Fases 2 o 3**. Se revisarán en sus fases correspondientes; ante cualquier contradicción prevalece el catálogo de Fase 1 anterior.
+
 ## Propósito y alcance
 
 Este documento define qué hechos del dominio de inventario conviene observar y cómo recorre el sistema un movimiento. Es un diseño de telemetría; no añade instrumentación ni cambia el comportamiento de la API.
