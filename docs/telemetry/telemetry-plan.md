@@ -83,8 +83,8 @@ Estas seis oportunidades amplían el mínimo de ocho. Sus propiedades son propue
 
 | Evento y disparador | Propiedades propuestas sin PII | Hipótesis explícita | Métrica y decisión |
 |---|---|---|---|
-| `navigation_movement_form_opened`: se abre el formulario de movimientos. | Tipo de movimiento seleccionado si ya es válido; identificador seudónimo de la interacción. | **Hipótesis:** medir el inicio del formulario permitirá detectar fricción al registrar movimientos. | Formularios iniciados por tipo y periodo; comparar con los completados. |
-| `navigation_movement_form_abandoned`: se cierra un formulario iniciado sin confirmación exitosa. | Tipo de movimiento si es válido, identificador seudónimo de la interacción y causa controlada si se conoce. | **Hipótesis:** identificar abandonos revelará pasos de registro difíciles de completar. | Abandonos entre formularios iniciados; mejorar el flujo. |
+| `navigation_movement_form_opened`: se abre el formulario de movimientos. | Tipo de movimiento seleccionado si ya es válido; `interactionId` aleatorio en el envelope. | **Hipótesis:** medir el inicio del formulario permitirá detectar fricción al registrar movimientos. | Formularios iniciados por tipo y periodo; comparar con los completados. |
+| `navigation_movement_form_abandoned`: se cierra un formulario iniciado sin confirmación exitosa. | Tipo de movimiento si es válido, causa controlada si se conoce y `interactionId` en el envelope. | **Hipótesis:** identificar abandonos revelará pasos de registro difíciles de completar. | Abandonos entre formularios iniciados; mejorar el flujo. |
 | `error_movement_validation_failed`: se rechaza una solicitud de movimiento por una validación. | Código de causa permitido y `product_id` solo si fue validado; no incluir cantidad introducida ni mensajes libres. | **Hipótesis:** agrupar rechazos por causa y producto conocido permitirá localizar errores recurrentes. | Rechazos por causa y producto conocido; mejorar validaciones y formación. |
 | `navigation_category_filter_applied`: se aplica un filtro de categoría permitido. | Categoría normalizada; sin texto libre. | **Hipótesis:** conocer los filtros utilizados permitirá adaptar el acceso al catálogo de productos. | Uso por categoría y periodo; priorizar mejoras de navegación. |
 | `navigation_product_history_viewed`: se consulta el historial de un producto válido en un local. | `product_id` y `location_id` validados. | **Hipótesis:** conocer el uso del historial mostrará si los operadores encuentran la trazabilidad disponible. | Consultas por local y periodo; mejorar acceso a la trazabilidad. |
@@ -115,31 +115,85 @@ Las tasas requieren un denominador compatible y se presentan como no disponibles
 19. Capturamos `navigation_product_history_viewed` porque necesitamos saber cuándo se consulta el historial, lo que nos permite mejorar el acceso a la trazabilidad.
 20. Capturamos `error_stock_load_failed` porque necesitamos saber cuándo falla la carga de existencias, lo que nos permite investigar interrupciones.
 
-El catálogo contiene **6 eventos obligatorios y 14 oportunidades adicionales**. La correspondencia de los seis eventos nuevos con el esquema y sus propiedades se resolverá en la Fase 2. El repositorio incluye identificadores semilla que no tienen formato UUID; su compatibilidad con el contrato también requiere revisión en esa fase.
+El catálogo contiene **6 eventos obligatorios y 14 oportunidades adicionales**. El esquema de la Fase 2 contempla los 20 eventos y los identificadores semilla del catálogo que no tienen formato UUID.
 
 ### Estado de la corrección
 
-La Fase 1 está en revisión. Los apartados de las Fases 2 y 3 se conservan temporalmente como referencia y se actualizarán en sus ramas correspondientes.
+La Fase 1 corregida está integrada. La Fase 2 está en revisión; el apartado de la Fase 3 se conserva temporalmente como referencia y se actualizará en su rama.
 
 ## Fase 2 — Envelope y esquemas
 
-**Pendiente de corrección en la siguiente fase:** el contrato anterior está en [`shared/event-schemas.json`](../../shared/event-schemas.json) y cubre los 14 tipos anteriores, no los seis nuevos. Su ubicación, nombres del envelope e identificadores deben revisarse antes de considerarlo parte de la entrega. El texto siguiente describe el diseño anterior y no constituye una Fase 2 aprobada para esta corrección.
+El contrato propuesto está en [`event-schemas.json`](event-schemas.json), junto a este plan. Es JSON Schema Draft 2020-12, valida un evento por documento y contiene los 20 tipos del catálogo, seleccionados por `event_type`. Rechaza claves no declaradas en el envelope y en `properties`. Es diseño: no instrumenta ni publica eventos.
 
 | Campo del envelope | Significado |
 |---|---|
-| `event_id` | UUID estable del hecho para deduplicar reintentos. |
-| `event_type` | Nombre de uno de los 14 eventos de la Fase 1. |
-| `occurred_at` | Fecha y hora del hecho en RFC 3339 UTC. |
+| `eventId` | UUID estable del hecho para deduplicar reintentos. |
+| `event_type` | Nombre de uno de los 20 eventos de la Fase 1. |
+| `timestamp` | Fecha y hora del hecho en RFC 3339 UTC, compatible con ISO 8601. |
 | `producer` | Productor de una lista controlada. |
 | `sessionId` | UUID seudónimo de sesión; `null` si no existe sesión. |
 | `userId` | UUID seudónimo; `null` si no hay usuario autenticado. No usar nombres, correos ni identificadores directamente identificables. |
 | `requestId` | UUID de correlación de la petición o generado para un proceso sin petición. |
+| `interactionId` | UUID aleatorio de una interacción de formulario; obligatorio para apertura y abandono, opcional en otros eventos. |
 | `schemaVersion` | Versión del contrato: `1.0.0`. |
 | `properties` | Datos permitidos para el evento concreto, sin PII. |
 
-Todos los campos del envelope son obligatorios; `null` solo está permitido en `sessionId` y `userId` en las situaciones descritas. Los IDs seudónimos requieren controles de acceso y no son anónimos por definición. El validador debe activar la comprobación de formatos UUID y fecha/hora; no todos los validadores JSON Schema la aplican por defecto.
+Todos los campos del envelope son obligatorios salvo `interactionId`, que es obligatorio para los dos eventos de formulario. `null` solo está permitido en `sessionId` y `userId` en las situaciones descritas. Los IDs seudónimos requieren controles de acceso y no son anónimos por definición. El validador debe activar la comprobación de formatos UUID y fecha/hora; no todos los validadores JSON Schema la aplican por defecto.
 
-El contrato exige los campos comunes de inventario y la correspondencia `CO`/`COP` y `US`/`USD`, sin conversión. El campo `reason` solo se admite en la merma. Los identificadores de movimiento permiten correlacionar el hecho; los de orden y línea son opcionales hasta que exista su modelo. La entrada y la variación de precio necesitan proveedor y precio, que aún deben integrarse. Categorías, unidades y códigos técnicos son listas controladas propuestas y deben acordarse con sus fuentes antes de instrumentar; no se debe inventar un valor permitido para pasar la validación.
+El contrato exige los campos comunes de inventario y la correspondencia `CO`/`COP` y `US`/`USD`, sin conversión. `reason` solo se admite en la merma. Los IDs de producto y local aceptan identificadores de catálogo como `p1` y `loc-mia-01`, además de UUID; los movimientos usan UUID. El productor debe validar cada ID contra su catálogo: la expresión sintáctica no demuestra que exista ni que esté libre de datos personales. Los IDs de orden y línea son opcionales hasta que exista su modelo. La entrada y la variación de precio necesitan proveedor y precio, que aún deben integrarse.
+
+La fuente actual usa `Colombia` y `USA` para país, y `unidades` para una unidad; el productor debe mapearlos explícitamente a `CO`, `US` y `unidad`. No debe inferir el país desde el idioma ni inventar un valor para datos desconocidos. Las demás categorías, unidades y códigos técnicos se limitan a las listas del esquema y requieren acuerdo con sus fuentes antes de instrumentar.
+
+### Diccionario de propiedades
+
+En las siguientes tablas, **O** significa obligatoria y **P** opcional. Los códigos de enumeración permitidos figuran en el esquema; ninguna propiedad admite nombres de empleados, correos, credenciales, datos de clientes ni texto libre.
+
+| Propiedad | Tipo | Descripción |
+|---|---|---|
+| `location_id`, `product_id`, `supplier_id` | cadena de ID de catálogo | Identificador validado de local, producto o proveedor. |
+| `movement_id`, `trigger_movement_id` | UUID | Movimiento confirmado o movimiento causante del cruce. |
+| `order_id`, `line_id` | cadena de ID de catálogo | Orden y línea cuando existan. |
+| `country`, `currency` | enumeración | País del local y su moneda original; solo `CO`/`COP` o `US`/`USD`. |
+| `product_category`, `category` | enumeración | Categoría normalizada; el filtro también admite `TODAS`. |
+| `quantity` | número | Cantidad del hecho en `unit`; en la alerta es stock resultante y en el rechazo es cantidad solicitada. |
+| `unit` | enumeración | Unidad normalizada de la cantidad. |
+| `reason` | enumeración | Motivo de merma permitido. |
+| `unit_price`, `reference_unit_price` | número | Precio unitario actual y referencia histórica en la misma moneda. |
+| `variance_percent`, `threshold_percent` | número | Variación porcentual con signo y umbral positivo aprobado. |
+| `threshold` | número | Mínimo de stock aplicable, en la unidad del producto. |
+| `rejection_code`, `validation_code` | enumeración | Causa controlada del rechazo de edición o validación. |
+| `auth_method`, `failure_code`, `expiration_code` | enumeración | Método de acceso, causa de fallo o motivo de expiración. |
+| `screen`, `operation` | enumeración | Pantalla u operación del catálogo autorizado. |
+| `duration_ms` | número no negativo | Duración en milisegundos. |
+| `status_class`, `error_code` | enumeración | Clase de respuesta HTTP o categoría controlada de error. |
+| `movement_type`, `abandonment_reason` | enumeración | Tipo de movimiento o motivo conocido de abandono. |
+
+El grupo común de inventario **I** contiene `location_id`, `country`, `product_id`, `product_category`, `quantity`, `unit` y `currency`, todos obligatorios. Las columnas siguientes enumeran únicamente las propiedades adicionales de cada evento.
+
+| Evento | Propiedades obligatorias | Propiedades opcionales |
+|---|---|---|
+| `inbound_order_created` | I, `movement_id`, `supplier_id`, `unit_price` | `order_id`, `line_id` |
+| `outbound_order_created` | I, `movement_id` | `order_id`, `line_id` |
+| `stock_waste_registered` | I, `movement_id`, `reason` | `order_id`, `line_id` |
+| `stock_threshold_triggered` | I, `trigger_movement_id`, `threshold` | — |
+| `direct_stock_edit_rejected` | I, `rejection_code` | — |
+| `ingredient_price_variance_detected` | I, `movement_id`, `supplier_id`, `unit_price`, `reference_unit_price`, `variance_percent`, `threshold_percent` | `order_id`, `line_id` |
+| `auth_login_succeeded` | `auth_method` | — |
+| `auth_login_failed` | `auth_method`, `failure_code` | — |
+| `auth_session_expired` | `expiration_code` | — |
+| `performance_page_rendered` | `screen`, `duration_ms` | — |
+| `performance_api_completed` | `operation`, `duration_ms`, `status_class` | — |
+| `error_api_occurred` | `operation`, `status_class`, `error_code` | — |
+| `error_ui_occurred` | `screen`, `error_code` | — |
+| `navigation_page_viewed` | `screen` | — |
+| `navigation_movement_form_opened` | — | `movement_type` |
+| `navigation_movement_form_abandoned` | — | `movement_type`, `abandonment_reason` |
+| `error_movement_validation_failed` | `validation_code` | `product_id` solo si fue validado |
+| `navigation_category_filter_applied` | `category` | — |
+| `navigation_product_history_viewed` | `product_id`, `location_id` | — |
+| `error_stock_load_failed` | `operation`, `error_code` | `location_id` solo si fue validado |
+
+Los dos eventos de formulario requieren `interactionId` en el envelope, no en `properties`. El UUID se genera aleatoriamente por apertura y se reutiliza solo para el abandono de esa interacción; no debe codificar la identidad de una persona.
 
 JSON Schema comprueba estructura y restricciones locales, pero no verifica la existencia de entidades, la correspondencia entre producto y unidad, la confirmación de transacciones, el cruce efectivo de umbral, la aritmética de la variación de precio ni la ausencia semántica de PII en un UUID. Estas comprobaciones corresponden al productor y a la validación de datos. El contrato tampoco garantiza deduplicación, entrega o autorización.
 

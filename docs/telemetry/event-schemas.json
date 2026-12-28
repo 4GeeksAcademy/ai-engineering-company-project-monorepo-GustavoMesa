@@ -1,0 +1,292 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Brasaland telemetry event",
+  "description": "Proposed event contract; it does not instrument or publish events.",
+  "type": "object",
+  "required": ["eventId", "timestamp", "event_type", "producer", "sessionId", "userId", "requestId", "schemaVersion", "properties"],
+  "properties": {
+    "eventId": { "$ref": "#/$defs/id", "description": "Stable event ID, retained on delivery retries." },
+    "event_type": { "type": "string", "description": "Name of the event type." },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|\\+00:00)$",
+      "description": "UTC time when the event occurred."
+    },
+    "producer": { "enum": ["inventory-api", "backoffice", "web"], "description": "Producer from the approved list." },
+    "sessionId": {
+      "description": "Pseudonymous session ID; null if there is no session.",
+      "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+    },
+    "userId": {
+      "description": "Pseudonymous user ID; null if there is no authenticated user.",
+      "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+    },
+    "requestId": { "$ref": "#/$defs/id", "description": "Request or generated correlation ID." },
+    "interactionId": { "$ref": "#/$defs/id", "description": "Random form-interaction ID, required for form start and abandonment." },
+    "schemaVersion": { "const": "1.0.0", "description": "Version of this event contract." },
+    "properties": { "type": "object", "description": "Allowlisted properties for this event type." }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    { "properties": { "event_type": { "const": "inbound_order_created" }, "properties": { "$ref": "#/$defs/inbound" } } },
+    { "properties": { "event_type": { "const": "outbound_order_created" }, "properties": { "$ref": "#/$defs/outbound" } } },
+    { "properties": { "event_type": { "const": "stock_waste_registered" }, "properties": { "$ref": "#/$defs/waste" } } },
+    { "properties": { "event_type": { "const": "stock_threshold_triggered" }, "properties": { "$ref": "#/$defs/threshold" } } },
+    { "properties": { "event_type": { "const": "direct_stock_edit_rejected" }, "properties": { "$ref": "#/$defs/directEdit" } } },
+    { "properties": { "event_type": { "const": "ingredient_price_variance_detected" }, "properties": { "$ref": "#/$defs/priceVariance" } } },
+    { "properties": { "event_type": { "const": "auth_login_succeeded" }, "properties": { "$ref": "#/$defs/loginSucceeded" } } },
+    { "properties": { "event_type": { "const": "auth_login_failed" }, "properties": { "$ref": "#/$defs/loginFailed" } } },
+    { "properties": { "event_type": { "const": "auth_session_expired" }, "properties": { "$ref": "#/$defs/sessionExpired" } } },
+    { "properties": { "event_type": { "const": "performance_page_rendered" }, "properties": { "$ref": "#/$defs/pageRendered" } } },
+    { "properties": { "event_type": { "const": "performance_api_completed" }, "properties": { "$ref": "#/$defs/apiCompleted" } } },
+    { "properties": { "event_type": { "const": "error_api_occurred" }, "properties": { "$ref": "#/$defs/apiError" } } },
+    { "properties": { "event_type": { "const": "error_ui_occurred" }, "properties": { "$ref": "#/$defs/uiError" } } },
+    { "properties": { "event_type": { "const": "navigation_page_viewed" }, "properties": { "$ref": "#/$defs/pageViewed" } } },
+    { "required": ["interactionId"], "properties": { "event_type": { "const": "navigation_movement_form_opened" }, "properties": { "$ref": "#/$defs/formOpened" } } },
+    { "required": ["interactionId"], "properties": { "event_type": { "const": "navigation_movement_form_abandoned" }, "properties": { "$ref": "#/$defs/formAbandoned" } } },
+    { "properties": { "event_type": { "const": "error_movement_validation_failed" }, "properties": { "$ref": "#/$defs/movementValidationFailed" } } },
+    { "properties": { "event_type": { "const": "navigation_category_filter_applied" }, "properties": { "$ref": "#/$defs/categoryFilterApplied" } } },
+    { "properties": { "event_type": { "const": "navigation_product_history_viewed" }, "properties": { "$ref": "#/$defs/productHistoryViewed" } } },
+    { "properties": { "event_type": { "const": "error_stock_load_failed" }, "properties": { "$ref": "#/$defs/stockLoadFailed" } } }
+  ],
+  "$defs": {
+    "id": { "type": "string", "format": "uuid" },
+    "domainId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "Validated catalog identifier, including existing non-UUID IDs; never free text or personal data."
+    },
+    "screen": { "enum": ["login", "inventory_products", "inventory_stock", "inventory_movements"], "description": "Screen from the approved catalog." },
+    "operation": { "enum": ["inventory_products", "inventory_locations", "inventory_stock", "inventory_movements"], "description": "API operation from the approved catalog." },
+    "movementType": { "enum": ["ENTRADA", "SALIDA", "MERMA"], "description": "Validated movement type." },
+    "category": { "enum": ["CARNE", "BEBIDA", "LACTEO", "VEGETAL", "OTRO"], "description": "Normalized product category." },
+    "duration": { "type": "number", "minimum": 0, "description": "Duration in milliseconds." },
+    "inventoryCommon": {
+      "type": "object",
+      "required": ["location_id", "country", "product_id", "product_category", "quantity", "unit", "currency"],
+      "properties": {
+        "location_id": { "$ref": "#/$defs/domainId", "description": "Validated location catalog ID." },
+        "country": { "enum": ["CO", "US"], "description": "Country of the location, independent of UI language." },
+        "product_id": { "$ref": "#/$defs/domainId", "description": "Validated product catalog ID." },
+        "product_category": { "$ref": "#/$defs/category" },
+        "quantity": { "type": "number", "description": "Quantity for the event, expressed in unit." },
+        "unit": { "enum": ["kg", "g", "L", "mL", "unidad"], "description": "Normalized unit of the product quantity." },
+        "currency": { "enum": ["COP", "USD"], "description": "Location currency without conversion." }
+      },
+      "allOf": [
+        { "if": { "properties": { "country": { "const": "CO" } }, "required": ["country"] }, "then": { "properties": { "currency": { "const": "COP" } } } },
+        { "if": { "properties": { "country": { "const": "US" } }, "required": ["country"] }, "then": { "properties": { "currency": { "const": "USD" } } } }
+      ]
+    },
+    "inbound": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "supplier_id", "unit_price"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id", "description": "ID of the confirmed inventory movement." },
+            "order_id": { "$ref": "#/$defs/domainId", "description": "Order ID, when available." },
+            "line_id": { "$ref": "#/$defs/domainId", "description": "Order line ID, when available." },
+            "supplier_id": { "$ref": "#/$defs/domainId", "description": "Validated supplier catalog ID." },
+            "unit_price": { "type": "number", "minimum": 0, "description": "Unit price in the original location currency." }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "outbound": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id", "description": "ID of the confirmed inventory movement." },
+            "order_id": { "$ref": "#/$defs/domainId", "description": "Order ID, when available." },
+            "line_id": { "$ref": "#/$defs/domainId", "description": "Order line ID, when available." }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "waste": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "reason"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id", "description": "ID of the confirmed waste movement." },
+            "order_id": { "$ref": "#/$defs/domainId", "description": "Order ID, when available." },
+            "line_id": { "$ref": "#/$defs/domainId", "description": "Order line ID, when available." },
+            "reason": { "enum": ["expired", "kitchen_error", "theft_suspected"], "description": "Validated waste reason." }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "threshold": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["trigger_movement_id", "threshold"],
+          "properties": {
+            "quantity": { "minimum": 0, "description": "Resulting stock after the movement." },
+            "trigger_movement_id": { "$ref": "#/$defs/id", "description": "Confirmed movement that caused the crossing." },
+            "threshold": { "type": "number", "exclusiveMinimum": 0, "description": "Applicable stock minimum in the product unit." }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "directEdit": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["rejection_code"],
+          "properties": { "rejection_code": { "const": "direct_edit_forbidden", "description": "Reason the direct edit was rejected." } }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "priceVariance": {
+      "allOf": [
+        { "$ref": "#/$defs/inventoryCommon" },
+        {
+          "required": ["movement_id", "supplier_id", "unit_price", "reference_unit_price", "variance_percent", "threshold_percent"],
+          "properties": {
+            "quantity": { "exclusiveMinimum": 0 },
+            "movement_id": { "$ref": "#/$defs/id", "description": "ID of the confirmed inbound movement." },
+            "order_id": { "$ref": "#/$defs/domainId", "description": "Order ID, when available." },
+            "line_id": { "$ref": "#/$defs/domainId", "description": "Order line ID, when available." },
+            "supplier_id": { "$ref": "#/$defs/domainId", "description": "Validated supplier catalog ID." },
+            "unit_price": { "type": "number", "minimum": 0, "description": "Current unit price in the original location currency." },
+            "reference_unit_price": { "type": "number", "exclusiveMinimum": 0, "description": "Comparable historical unit price in the same currency." },
+            "variance_percent": { "type": "number", "description": "Signed percentage change from the reference price." },
+            "threshold_percent": { "type": "number", "exclusiveMinimum": 0, "description": "Approved positive alert threshold percentage." }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "loginSucceeded": {
+      "type": "object",
+      "required": ["auth_method"],
+      "properties": { "auth_method": { "enum": ["password", "sso"], "description": "Authentication method from the approved list." } },
+      "additionalProperties": false
+    },
+    "loginFailed": {
+      "type": "object",
+      "required": ["auth_method", "failure_code"],
+      "properties": {
+        "auth_method": { "enum": ["password", "sso"], "description": "Authentication method from the approved list." },
+        "failure_code": { "enum": ["invalid_credentials", "account_locked", "provider_unavailable"], "description": "Controlled authentication failure category." }
+      },
+      "additionalProperties": false
+    },
+    "sessionExpired": {
+      "type": "object",
+      "required": ["expiration_code"],
+      "properties": { "expiration_code": { "enum": ["idle_timeout", "absolute_timeout"], "description": "Controlled reason the session expired." } },
+      "additionalProperties": false
+    },
+    "pageRendered": {
+      "type": "object",
+      "required": ["screen", "duration_ms"],
+      "properties": { "screen": { "$ref": "#/$defs/screen" }, "duration_ms": { "$ref": "#/$defs/duration" } },
+      "additionalProperties": false
+    },
+    "apiCompleted": {
+      "type": "object",
+      "required": ["operation", "duration_ms", "status_class"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/operation" },
+        "duration_ms": { "$ref": "#/$defs/duration" },
+        "status_class": { "enum": ["2xx", "3xx", "4xx", "5xx"], "description": "HTTP response status class." }
+      },
+      "additionalProperties": false
+    },
+    "apiError": {
+      "type": "object",
+      "required": ["operation", "status_class", "error_code"],
+      "properties": {
+        "operation": { "$ref": "#/$defs/operation" },
+        "status_class": { "enum": ["4xx", "5xx"], "description": "HTTP error status class." },
+        "error_code": { "enum": ["validation_failed", "unauthorized", "forbidden", "not_found", "conflict", "internal_error", "service_unavailable"], "description": "Controlled API error category." }
+      },
+      "additionalProperties": false
+    },
+    "uiError": {
+      "type": "object",
+      "required": ["screen", "error_code"],
+      "properties": {
+        "screen": { "$ref": "#/$defs/screen" },
+        "error_code": { "enum": ["request_failed", "validation_failed", "render_failed"], "description": "Controlled UI error category." }
+      },
+      "additionalProperties": false
+    },
+    "pageViewed": {
+      "type": "object",
+      "required": ["screen"],
+      "properties": { "screen": { "$ref": "#/$defs/screen" } },
+      "additionalProperties": false
+    },
+    "formOpened": {
+      "type": "object",
+      "properties": { "movement_type": { "$ref": "#/$defs/movementType" } },
+      "additionalProperties": false
+    },
+    "formAbandoned": {
+      "type": "object",
+      "properties": {
+        "movement_type": { "$ref": "#/$defs/movementType" },
+        "abandonment_reason": { "enum": ["cancelled", "closed", "navigation"], "description": "Controlled reason the form was abandoned, when known." }
+      },
+      "additionalProperties": false
+    },
+    "movementValidationFailed": {
+      "type": "object",
+      "required": ["validation_code"],
+      "properties": {
+        "validation_code": {
+          "enum": ["invalid_quantity", "stock_insufficient", "invalid_product", "invalid_location", "invalid_movement_type"],
+          "description": "Controlled cause of the movement validation failure."
+        },
+        "product_id": { "$ref": "#/$defs/domainId", "description": "Product catalog ID only when independently validated." }
+      },
+      "additionalProperties": false
+    },
+    "categoryFilterApplied": {
+      "type": "object",
+      "required": ["category"],
+      "properties": {
+        "category": {
+          "anyOf": [{ "$ref": "#/$defs/category" }, { "const": "TODAS" }],
+          "description": "Selected validated category or TODAS for all categories."
+        }
+      },
+      "additionalProperties": false
+    },
+    "productHistoryViewed": {
+      "type": "object",
+      "required": ["product_id", "location_id"],
+      "properties": {
+        "product_id": { "$ref": "#/$defs/domainId", "description": "Validated product catalog ID." },
+        "location_id": { "$ref": "#/$defs/domainId", "description": "Validated location catalog ID." }
+      },
+      "additionalProperties": false
+    },
+    "stockLoadFailed": {
+      "type": "object",
+      "required": ["operation", "error_code"],
+      "properties": {
+        "operation": { "const": "inventory_stock", "description": "Stock loading operation." },
+        "error_code": { "enum": ["request_failed", "service_unavailable", "timeout"], "description": "Controlled stock load failure category." },
+        "location_id": { "$ref": "#/$defs/domainId", "description": "Location catalog ID only when independently validated." }
+      },
+      "additionalProperties": false
+    }
+  }
+}
