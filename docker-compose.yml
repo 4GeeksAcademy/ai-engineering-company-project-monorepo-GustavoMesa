@@ -24,20 +24,22 @@ services:
   # 2. Panel de administración (Next.js)
   backoffice:
     build:
-      context: ./uis/backoffice
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: uis/backoffice/Dockerfile
       target: development
     ports:
       - "3001:3001"
     volumes:
       - ./uis/backoffice:/app
       - /app/node_modules
+      - ./docs/telemetry/event-schemas.json:/docs/telemetry/event-schemas.json:ro
     env_file:
       - .env
     environment:
       - PORT=3001
       - NODE_ENV=development
       - INVENTORY_API_URL=http://services:8000/api/v1/inventory
+      - TELEMETRY_BACKEND_URL=http://services:8000
     networks:
       - brasaland-net
     depends_on:
